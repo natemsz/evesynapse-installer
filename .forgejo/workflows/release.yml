@@ -1,0 +1,189 @@
+# EveSynapse installer releases, built on Forgejo Actions.
+#
+# This is the fallback builder: the GitHub workflow is the
+# primary one. When the GitHub workflow cannot run, a tag push
+# (v1.0.0, v1.0.1, ...) builds the six installer binaries on
+# the Forgejo runner and publishes them to the Forgejo release.
+# It does not make a GitHub release; the GitHub workflow does
+# that when it runs again. The release is created as a draft,
+# the six files are uploaded to it, and only then is it
+# published, so no reader ever sees a release whose files are
+# not all there.
+#
+# The installer is versioned on its own: it does not track the
+# app version. A tag that already has a published release is
+# left as it is; a tag with a draft is resumed.
+#
+# The release needs a FORGEJO_TOKEN secret on the Forgejo
+# runner (a Forgejo token with repository write scope for
+# EveSynapse/evesynapse-installer). Without it the run fails
+# loudly, since a release that was never handed over must not
+# read as a success.
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+# One release at a time: two tag pushes in quick succession
+# must not both try to create the same release.
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  GOCACHE: ${{ github.workspace }}/.cache/go-build
+  GOMODCACHE: ${{ github.workspace }}/.cache/gomod
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      FORGEJO_API: https://natems.dev/api/v1/repos/EveSynapse/evesynapse-installer
+      FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+
+      - name: Install Go
+        run: |
+          # Use the Go on the runner when it is exactly the one
+          # the module needs, and install it when it is not.
+          if command -v go >/dev/null 2>&1 && [ "$(go version 2>/dev/null | awk '{print $3}')" = "go1.27.4" ]; then
+            echo "Go is already installed: $(go version). Skipping the download and extract."
+            exit 0
+          fi
+          case "$(uname -m)" in
+            aarch64) go_arch=arm64; go_sum="3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92" ;;
+            *) go_arch=amd64; go_sum="7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840" ;;
+          esac
+          mkdir -p .cache/dl
+          if [ ! -f .cache/dl/go.tar.gz ]; then
+            curl -fsSL -o .cache/dl/go.tar.gz "https://go.dev/dl/go1.27.4.linux-${go_arch}.tar.gz"
+          fi
+          echo "$go_sum  .cache/dl/go.tar.gz" | sha256sum -c -
+          tar -xzf .cache/dl/go.tar.gz -C /usr/local
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+          /usr/local/go/bin/go version
+
+      - name: Build the six installer binaries
+        run: |
+          mkdir -p dist
+          for osarch in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os="${osarch%/*}"; arch="${osarch#*/}"
+            ext=""; [ "$os" = "windows" ] && ext=".exe"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -o "dist/evesynapse-installer-$os-$arch$ext" .
+          done
+          ls -la dist
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Decide the version
+        id: decide
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ -z "$FORGEJO_TOKEN" ]; then
+            echo "FORGEJO_TOKEN is not set; the release cannot be published to Forgejo." >&2
+            exit 1
+          fi
+          code="$(curl -s -o /dev/null -w '%{http_code}' --header "Authorization: token $FORGEJO_TOKEN" "$FORGEJO_API/releases/tags/$TAG")"
+          if [ "$code" = "200" ]; then
+            rel="$(curl -fsS --header "Authorization: token $FORGEJO_TOKEN" "$FORGEJO_API/releases/tags/$TAG")"
+            if printf '%s' "$rel" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("draft") else 1)'; then
+              echo "Release $TAG exists as a draft; resuming it."
+              echo "release_id=$(printf '%s' "$rel" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')" >> "$GITHUB_OUTPUT"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Release $TAG is already published; leaving it as it is."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif [ "$code" = "404" ]; then
+            echo "Release $TAG does not exist yet; creating it."
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The Forgejo release check answered HTTP $code." >&2
+            exit 1
+          fi
+
+      - name: Publish the Forgejo release
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.decide.outputs.version }}
+          TAG: ${{ steps.decide.outputs.tag }}
+          RESUME_RELEASE_ID: ${{ steps.decide.outputs.release_id }}
+        run: |
+          GO_VERSION="$(sed -n 's/^const goVersion = "\(.*\)"/\1/p' versions.go)"
+          PG_VERSION="$(sed -n 's/^const postgresMajorVersion = "\(.*\)"/\1/p' versions.go)"
+          cat > release-notes.md <<EOF
+          EveSynapse installer $TAG.
+
+          Download the installer for your platform and run it. It provisions
+          Go $GO_VERSION and PostgreSQL $PG_VERSION itself, then installs
+          EveSynapse: Linux (amd64, arm64), macOS (amd64, arm64), Windows
+          (amd64, arm64).
+
+          The installer is versioned on its own; it does not track the app version.
+          EOF
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+
+          api = os.environ["FORGEJO_API"]
+          tag = os.environ["TAG"]
+          resume_id = os.environ.get("RESUME_RELEASE_ID", "")
+
+          def call(path, data=None, method="GET"):
+              req = urllib.request.Request(
+                  api + path, data=data, method=method,
+                  headers={"Authorization": "token " + os.environ["FORGEJO_TOKEN"],
+                           "Content-Type": "application/json",
+                           "User-Agent": "evesynapse-installer-release-workflow"})
+              return json.load(urllib.request.urlopen(req))
+
+          if resume_id:
+              rel = call("/releases/" + resume_id)
+              call("/releases/" + resume_id,
+                   data=json.dumps({"body": open("release-notes.md").read()}).encode(),
+                   method="PATCH")
+              print("Resuming draft release %s (id %s); notes refreshed." % (tag, rel["id"]))
+          else:
+              body = {
+                  "tag_name": tag,
+                  "target_commitish": os.environ["GITHUB_SHA"],
+                  "name": "EveSynapse installer " + tag,
+                  "body": open("release-notes.md").read(),
+                  "draft": True,
+                  "prerelease": False,
+              }
+              rel = call("/releases", data=json.dumps(body).encode(), method="POST")
+              print("Draft release %s created (id %s)." % (tag, rel["id"]))
+          with open("release-id.txt", "w") as fh:
+              fh.write(str(rel["id"]))
+          assets = call("/releases/%s/assets" % rel["id"])
+          with open("release-assets.txt", "w") as fh:
+              for a in assets:
+                  fh.write(a["name"] + "\n")
+          PYEOF
+          REL_ID="$(cat release-id.txt)"
+          for f in evesynapse-installer-linux-amd64 evesynapse-installer-linux-arm64 evesynapse-installer-darwin-amd64 evesynapse-installer-darwin-arm64 evesynapse-installer-windows-amd64.exe evesynapse-installer-windows-arm64.exe; do
+            if grep -qx "$f" release-assets.txt; then
+              echo "$f: already on the draft; skipping."
+              continue
+            fi
+            curl -fsS --retry 5 --retry-delay 10 --retry-all-errors --header "Authorization: token $FORGEJO_TOKEN" \
+              -F "attachment=@dist/$f" \
+              "$FORGEJO_API/releases/$REL_ID/assets?name=$f" > /dev/null
+            echo "$f: uploaded."
+          done
+          curl -fsS -X PATCH --header "Authorization: token $FORGEJO_TOKEN" \
+            --header "Content-Type: application/json" \
+            -d '{"draft": false}' \
+            "$FORGEJO_API/releases/$REL_ID" > /dev/null
+          echo "Release $TAG published on Forgejo."
