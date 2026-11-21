@@ -64,6 +64,7 @@ type model struct {
 	dryRun bool
 	stage  stage
 	frame  int
+	width  int // terminal width, from the first WindowSizeMsg
 	input  textinput.Model
 	choice int // selected option on choice stages
 	errMsg string
@@ -104,6 +105,9 @@ type startMsg struct{}
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		return m, nil
 	case startMsg:
 		return m, m.advanceFrom(stageSource - 1) // start at the first stage
 	case tea.KeyMsg:
@@ -639,16 +643,60 @@ func (m model) waitInstall() tea.Msg {
 // Rendering
 // ---------------------------------------------------------------------------
 
-// boltHeader renders the spinning bolt, the title, the tagline,
-// and the credits.
+// wordmarkLines is EVESYNAPSE as block letters, the same bold
+// weight as the bolt above it.
+var wordmarkLines = []string{
+	"█████ █   █ █████  ████ █   █ █   █  ███  ████   ████ █████",
+	"█     █   █ █     █     █   █ ██  █ █   █ █   █ █     █    ",
+	"████  █   █ ████   ███   █ █  █ █ █ █████ ████   ███  ████ ",
+	"█      █ █  █         █   █   █  ██ █   █ █         █ █    ",
+	"█████   █   █████ ████    █   █   █ █   █ █     ████  █████",
+}
+
+// centerBlock centers a block of lines as a unit in the terminal
+// width, keeping the lines' relative alignment. Before the first
+// WindowSizeMsg the width is unknown and the block is left as-is.
+func (m model) centerBlock(lines []string) []string {
+	if m.width <= 0 {
+		return lines
+	}
+	w := 0
+	for _, ln := range lines {
+		if lw := lipgloss.Width(ln); lw > w {
+			w = lw
+		}
+	}
+	if w >= m.width {
+		return lines
+	}
+	pad := strings.Repeat(" ", (m.width-w)/2)
+	out := make([]string, len(lines))
+	for i, ln := range lines {
+		out[i] = pad + ln
+	}
+	return out
+}
+
+// boltHeader renders the spinning bolt, the wordmark, the tagline,
+// and the credits, all centered. Two blank lines lead so the
+// bolt's top is never cut off at the terminal's edge.
 func (m model) boltHeader() string {
 	var b strings.Builder
-	for _, ln := range boltFrames[m.frame] {
+	b.WriteString("\n\n")
+	for _, ln := range m.centerBlock(boltFrames[m.frame]) {
 		b.WriteString(boltStyle.Render(ln) + "\n")
 	}
-	b.WriteString("\n" + titleStyle.Render("  EVESYNAPSE") + "\n")
-	b.WriteString("  " + mutedStyle.Render(tagline) + "\n")
-	b.WriteString("  " + mutedStyle.Render(creditsLine) + "\n")
+	b.WriteString("\n")
+	for _, ln := range m.centerBlock(wordmarkLines) {
+		b.WriteString(titleStyle.Render(ln) + "\n")
+	}
+	b.WriteString("\n")
+	for _, ln := range m.centerBlock([]string{tagline}) {
+		b.WriteString(mutedStyle.Render(ln) + "\n")
+	}
+	for _, ln := range m.centerBlock([]string{creditsLine}) {
+		b.WriteString(mutedStyle.Render(ln) + "\n")
+	}
 	return b.String()
 }
 

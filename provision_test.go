@@ -50,10 +50,10 @@ func TestGoDownloadURL(t *testing.T) {
 
 func TestPostgresEDBURL(t *testing.T) {
 	cases := map[[2]string]string{
-		{"darwin", "amd64"}:  "https://get.enterprisedb.com/postgresql/postgresql-16.10-1-osx-binaries.zip",
-		{"darwin", "arm64"}:  "https://get.enterprisedb.com/postgresql/postgresql-16.10-1-osx-binaries.zip",
-		{"windows", "amd64"}: "https://get.enterprisedb.com/postgresql/postgresql-16.10-1-windows-x64-binaries.zip",
-		{"windows", "arm64"}: "https://get.enterprisedb.com/postgresql/postgresql-16.10-1-windows-x64-binaries.zip",
+		{"darwin", "amd64"}:  "https://get.enterprisedb.com/postgresql/postgresql-18.7-1-osx-binaries.zip",
+		{"darwin", "arm64"}:  "https://get.enterprisedb.com/postgresql/postgresql-18.7-1-osx-binaries.zip",
+		{"windows", "amd64"}: "https://get.enterprisedb.com/postgresql/postgresql-18.7-1-windows-x64-binaries.zip",
+		{"windows", "arm64"}: "https://get.enterprisedb.com/postgresql/postgresql-18.7-1-windows-x64-binaries.zip",
 	}
 	for p, want := range cases {
 		got, err := postgresEDBURL(p[0], p[1])

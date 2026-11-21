@@ -26,16 +26,16 @@ const goVersion = "1.27.4"
 
 // postgresMajorVersion is the PostgreSQL major version the
 // installer provisions.
-const postgresMajorVersion = "16"
+const postgresMajorVersion = "18"
 
 // postgresEDBVersion is the EnterpriseDB binaries release the
 // macOS and Windows installs fetch: the full release in the
-// download file's name (postgresql-16.10-1-osx-binaries.zip).
+// download file's name (postgresql-18.7-1-osx-binaries.zip).
 // EnterpriseDB publishes one binaries zip per platform; the
 // macOS zip is a universal build (Intel and Apple Silicon),
 // and the Windows zip is an x64 build, which runs under
 // emulation on Windows on ARM.
-const postgresEDBVersion = "16.10-1"
+const postgresEDBVersion = "18.7-1"
 
 // goDownloadURL is the official Go release for a platform:
 // the tarball on Linux and macOS, the zip on Windows.
