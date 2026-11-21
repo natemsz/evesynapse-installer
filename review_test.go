@@ -4,17 +4,32 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-func reviewAnswers() *answers {
+func reviewAnswers(t *testing.T) *answers {
+	t.Helper()
+	// A real folder carrying the two markers validateSourceDir
+	// looks for, so the source-dir stage is answered in any
+	// environment instead of depending on one machine's path.
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "deploy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"go.mod", filepath.Join("deploy", "setup.sh")} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("test"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	a := &answers{dbLocal: false}
 	a.detectExisting()
 	a.source = sourceBuild
-	a.sourceDir = "/home/hatch/workspace/theme-video/wt-installer"
+	a.sourceDir = dir
 	a.orgSourceDir = orgNew
 	a.databaseURL = "postgres://evs:secret@localhost:5432/evesynapse"
 	a.orgDB = orgNew
@@ -32,7 +47,7 @@ func reviewAnswers() *answers {
 }
 
 func TestReviewReachedFromStart(t *testing.T) {
-	m := newModel(reviewAnswers(), true)
+	m := newModel(reviewAnswers(t), true)
 	updated, _ := m.Update(startMsg{})
 	m = updated.(model)
 	if m.stage != stageReview {
@@ -62,7 +77,7 @@ func TestReviewReachedFromStart(t *testing.T) {
 }
 
 func TestReviewTableRenders(t *testing.T) {
-	m := newModel(reviewAnswers(), true)
+	m := newModel(reviewAnswers(t), true)
 	m.enterReview()
 	view := m.review.View()
 	for _, want := range []string{"Install source", "Database", "EVE_CLIENT_ID", "Install EveSynapse"} {
