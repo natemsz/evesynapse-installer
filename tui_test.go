@@ -31,7 +31,7 @@ func TestBoltHeaderCentered(t *testing.T) {
 	// logo's own lines carry their internal leading spaces,
 	// so each centered line leads with 32 plus its own.
 	maxW := 0
-	for _, ln := range logoFull {
+	for _, ln := range logoFrames[0] {
 		if w := lipgloss.Width(ln); w > maxW {
 			maxW = w
 		}
@@ -39,7 +39,7 @@ func TestBoltHeaderCentered(t *testing.T) {
 	pad := (80 - maxW) / 2
 	logo := lines[2:16]
 	for i, ln := range logo {
-		want := pad + leadingSpaces(stripANSI(logoFull[i]))
+		want := pad + leadingSpaces(stripANSI(logoFrames[0][i]))
 		if got := leadingSpaces(ln); got != want {
 			t.Errorf("logo line %d leads with %d spaces, want %d", i, got, want)
 		}
@@ -49,32 +49,30 @@ func TestBoltHeaderCentered(t *testing.T) {
 	if raw := m.boltHeader(); !strings.Contains(raw, "\x1b[38;2;255;246;230m") {
 		t.Error("header is missing the logo's center dot color")
 	}
-	// The wordmark is two lines, 13 wide, so the block leads
-	// with (80-13)/2 = 33. It sits at lines 18-19: two lead
-	// lines, 14 logo lines, two blank lines. The bottom line
-	// starts with EVE, so it leads with 33; the top line holds
-	// only the A's apex, eight spaces in from the block's left
-	// edge, so it leads with 33 + 8 = 41. The bottom line reads
-	// EVE, the accent dot, SYN, the drawn A, PSE; the A is a
-	// Λ with the dot for its crossbar set inside it at the
-	// bridge, so the bottom line holds the block A "█▀█" and
-	// no stray combining dot rides above the letter.
-	markTop := lines[18]
-	markBot := lines[19]
-	if got := leadingSpaces(markTop); got != 41 {
-		t.Errorf("wordmark top leads with %d spaces, want 41: %q", got, markTop)
+	// The wordmark is the traced Braille wordmark, 4 lines, 72 wide,
+	// so the block leads with (80-72)/2 = 4. It sits at lines 18-21:
+	// two lead lines, 14 logo lines, two blank lines. The traced
+	// wordmark reads EVE·SYNAPSE in Braille dots; the A is the Λ
+	// with its dot, as the SVG draws it.
+	mark := lines[18:22]
+	if len(mark) != 4 {
+		t.Fatalf("wordmark is %d lines, want 4", len(mark))
 	}
-	if got := leadingSpaces(markBot); got != 33 {
-		t.Errorf("wordmark bottom leads with %d spaces, want 33: %q", got, markBot)
+	for i, ln := range mark {
+		if got := leadingSpaces(ln); got != 4 {
+			t.Errorf("wordmark line %d leads with %d spaces, want 4: %q", i, got, ln)
+		}
 	}
-	if !strings.Contains(markBot, "EVE") || !strings.Contains(markBot, "SYN") || !strings.Contains(markBot, "PSE") {
-		t.Errorf("wordmark does not read as the site wordmark: %q", markBot)
+	joined := strings.Join(mark, "\n")
+	// The Braille wordmark carries no ASCII letters; check it is
+	// non-blank and spans the expected width. Each line leads with
+	// the 4-space center pad, so the content width is the line
+	// width minus the pad.
+	if strings.TrimSpace(joined) == "" {
+		t.Error("wordmark is blank")
 	}
-	if !strings.Contains(markBot, "╱·╲") {
-		t.Errorf("wordmark A is not drawn with the dot at the bridge: %q", markBot)
-	}
-	if strings.Contains(markBot, "Λ̇") || strings.Contains(markTop, "Λ̇") {
-		t.Error("wordmark still carries the stray dot above the A")
+	if w := lipgloss.Width(mark[0]) - 4; w != 72 {
+		t.Errorf("wordmark line 0 content is %d wide, want 72", w)
 	}
 	// The tagline and credits center on their own display
 	// widths (lipgloss.Width, not len: the credits line holds a
@@ -83,8 +81,8 @@ func TestBoltHeaderCentered(t *testing.T) {
 		line string
 		want int
 	}{
-		{lines[21], (80 - lipgloss.Width(tagline)) / 2},
-		{lines[22], (80 - lipgloss.Width(creditsLine)) / 2},
+		{lines[23], (80 - lipgloss.Width(tagline)) / 2},
+		{lines[24], (80 - lipgloss.Width(creditsLine)) / 2},
 	} {
 		if got := leadingSpaces(want.line); got != want.want {
 			t.Errorf("line leads with %d spaces, want %d: %q", got, want.want, want.line)

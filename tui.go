@@ -63,6 +63,7 @@ type model struct {
 	a      *answers
 	dryRun bool
 	stage  stage
+	frame  int // current logo animation frame, into logoFrames
 	width  int // terminal width, from the first WindowSizeMsg
 	height int // terminal height, from the first WindowSizeMsg
 	input  textinput.Model
@@ -94,7 +95,19 @@ func newModel(a *answers, dryRun bool) model {
 }
 
 func (m model) Init() tea.Cmd {
-	return func() tea.Msg { return startMsg{} }
+	return tea.Batch(
+		func() tea.Msg { return startMsg{} },
+		tickCmd(),
+	)
+}
+
+// tickMsg advances the logo animation one frame.
+type tickMsg struct{}
+
+func tickCmd() tea.Cmd {
+	return tea.Tick(80*time.Millisecond, func(t time.Time) tea.Msg {
+		return tickMsg{}
+	})
 }
 
 // startMsg kicks the flow off: the first stage needing input.
@@ -106,6 +119,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		return m, nil
+	case tickMsg:
+		m.frame = (m.frame + 1) % len(logoFrames)
+		return m, tickCmd()
 	case startMsg:
 		return m, m.advanceFrom(stageSource - 1) // start at the first stage
 	case tea.KeyMsg:
@@ -638,55 +654,24 @@ func (m model) waitInstall() tea.Msg {
 // Rendering
 // ---------------------------------------------------------------------------
 
-// wordmark is the site's wordmark as a terminal can carry it,
-// two lines tall so the A can be drawn properly: EVE in white,
-// the accent dot, SYNAPSE in the site's gold to ember gradient,
-// one color per letter, the A as a Λ the way the wordmark draws
-// it, with the dot for its crossbar set inside the Λ at the
-// bridge height, not floating above it. The combining dot above
-// put the dot over the A like a stray mark; the bridge is in
-// the middle of the A, so the A is drawn with diagonal strokes
-// across two rows, the dot a middle dot between the legs on the
-// lower row, at the bridge.
+// wordmark is the site's wordmark traced from
+// internal/app/templates/wordmark.html into Braille, 72 cols x 4 rows
+// (wordmarkTraced in wordmark.go). EVE is white, the dot and SYNAPSE
+// carry the site's gold to ember gradient, one color per letter, and
+// the A is the Λ with its dot for a crossbar, as the SVG draws it.
 func wordmark() []string {
-	// The A, two rows tall and three wide, in the p-s4 ember
-	// (#ff6a1a). Top row is the apex; lower row is the legs
-	// with the dot for the crossbar between them.
-	aTop := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#ff6a1a")).Render(" ╱╲")
-	aBot := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#ff6a1a")).Render("╱·╲")
-	// The other letters, one color per letter from style.css.
-	letters := []struct {
-		text  string
-		color string
-	}{
-		{"S", "#ffc36c"}, {"Y", "#ffa551"}, {"N", "#ff8835"},
-		{"P", "#f35d18"}, {"S", "#e85017"}, {"E", "#dc4315"},
-	}
-	var top, bot strings.Builder
-	top.WriteString(strings.Repeat(" ", 7))
-	top.WriteString(aTop)
-	top.WriteString(strings.Repeat(" ", 3))
-	bot.WriteString(wordmarkEveStyle.Render("EVE"))
-	bot.WriteString(titleStyle.Render("·"))
-	for i, l := range letters[:3] {
-		style := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(l.color))
-		bot.WriteString(style.Render(l.text))
-		_ = i
-	}
-	bot.WriteString(aBot)
-	for _, l := range letters[3:] {
-		style := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(l.color))
-		bot.WriteString(style.Render(l.text))
-	}
-	return []string{top.String(), bot.String()}
+	return wordmarkTraced
 }
 
 // centerBlock centers a block of lines as a unit in the terminal
 // width, keeping the lines' relative alignment. Before the first
-// WindowSizeMsg the width is unknown and the block is left as-is.
+// WindowSizeMsg the width is unknown; the block centers on 80,
+// the common terminal width, so the header never renders
+// left-aligned in the corner while the size is in flight.
 func (m model) centerBlock(lines []string) []string {
-	if m.width <= 0 {
-		return lines
+	width := m.width
+	if width <= 0 {
+		width = 80
 	}
 	w := 0
 	for _, ln := range lines {
@@ -694,10 +679,10 @@ func (m model) centerBlock(lines []string) []string {
 			w = lw
 		}
 	}
-	if w >= m.width {
+	if w >= width {
 		return lines
 	}
-	pad := strings.Repeat(" ", (m.width-w)/2)
+	pad := strings.Repeat(" ", (width-w)/2)
 	out := make([]string, len(lines))
 	for i, ln := range lines {
 		out[i] = pad + ln
@@ -711,13 +696,14 @@ func (m model) centerBlock(lines []string) []string {
 // logo is sized to the terminal, shrinking to its half size on
 // a short or narrow screen so it never runs off it. Two blank
 // lines sit between the logo and the wordmark, so the logo has
-// room to breathe above the text.
+// room to breathe above the text. The logo rotates through its
+// frames on the tick, so the header is alive while the user reads.
 func (m model) boltHeader() string {
 	var b strings.Builder
 	b.WriteString("\n\n")
-	logo := logoFull
+	logo := logoFrames[m.frame]
 	if boltScale(m.width, m.height) == boltScaleMin {
-		logo = logoHalf
+		logo = logoFramesHalf[m.frame]
 	}
 	for _, ln := range m.centerBlock(logo) {
 		b.WriteString(ln + "\n")
