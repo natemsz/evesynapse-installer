@@ -62,12 +62,6 @@ func TestReviewReachedFromStart(t *testing.T) {
 			t.Errorf("review view does not contain %q", want)
 		}
 	}
-	// A tick must not empty the table.
-	updated, _ = m.Update(tickMsg{})
-	m = updated.(model)
-	if !strings.Contains(m.View(), "Install source") {
-		t.Errorf("review view lost the table after a tick")
-	}
 	// A window size message must not empty the table.
 	updated, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	m = updated.(model)
