@@ -33,9 +33,6 @@ concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
-env:
-  GOCACHE: ${{ github.workspace }}/.cache/go-build
-  GOMODCACHE: ${{ github.workspace }}/.cache/gomod
 
 jobs:
   release:
@@ -70,6 +67,8 @@ jobs:
 
       - name: Build the six installer binaries
         run: |
+          export GOCACHE="$PWD/.cache/go-build"
+          export GOMODCACHE="$PWD/.cache/gomod"
           mkdir -p dist
           for osarch in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
             os="${osarch%/*}"; arch="${osarch#*/}"
