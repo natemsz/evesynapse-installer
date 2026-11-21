@@ -4,9 +4,14 @@
 // moves on to the next. A release is only ever used when its
 // manifest's signature checks out against the release keys
 // embedded in this installer and the binary matches the checksum
-// that signed manifest names. (The updater walks a fourth
-// provider, the static mirror, after the three forges; the
-// installer does not, because Nate named the three forges.)
+// that signed manifest names. The release itself, its signed
+// manifest and the version it names, comes from a forge only:
+// the static mirror holds no source code and no manifests for
+// the installer. It holds the finished executable, so when a
+// forge's binary will not download, the installer takes the
+// same version's binary from the mirror instead, and checks it
+// against the forge's signed checksum exactly as it would a
+// forge's.
 package main
 
 import (
@@ -52,9 +57,26 @@ var (
 	gitlabAPIBaseURL = "https://gitlab.com/api/v4"
 	forgejoBaseURL   = "https://natems.dev"
 
+	// releaseMirrorBaseURL is the project's own release mirror,
+	// a Cloudflare R2 bucket served from cdn.synap6.io. A var so
+	// tests can point it at a local server.
+	releaseMirrorBaseURL = "https://cdn.synap6.io"
+
 	updateProject     = "natemsz/evesynapse"
 	updateForgejoRepo = "EveSynapse/evesynapse"
 )
+
+// mirrorBinaryURL is the mirror's address for the finished
+// executable of one release on one platform. The mirror carries
+// only the Linux server binary, so on any other platform it
+// returns "" and the installer takes the release from a forge
+// only. The version is the release's own, without a leading v.
+func mirrorBinaryURL(version, platform string) string {
+	if platformOS(platform) != "linux" {
+		return ""
+	}
+	return releaseMirrorBaseURL + "/evesynapse/v" + version + "/evesynapse-" + platformArch(platform)
+}
 
 // releaseManifest is the per-arch pointer published with each
 // release: the version it names and the checksum of the binary
@@ -511,9 +533,34 @@ type downloadProgress struct {
 // downloadBinary fetches the release's binary to dest,
 // checking it is a whole program for this computer's kind and
 // matches the checksum the signed manifest names. progress is
-// called as the bytes move, when it is not nil.
+// called as the bytes move, when it is not nil. The binary is
+// taken from the release's own forge first; when that fails,
+// the mirror is tried for the same version's finished
+// executable. The signed manifest still comes from a forge
+// either way, and a binary from either place is checked
+// against it the same way.
 func downloadBinary(ctx context.Context, rel *releaseInfo, dest string, progress func(downloadProgress)) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rel.BinaryURL, nil)
+	urls := []string{rel.BinaryURL}
+	if m := mirrorBinaryURL(rel.Version, rel.Manifest.Arch); m != "" {
+		urls = append(urls, m)
+	}
+	var lastErr error
+	for _, u := range urls {
+		if err := fetchBinary(ctx, u, rel, dest, progress); err != nil {
+			lastErr = err
+			continue
+		}
+		return nil
+	}
+	return lastErr
+}
+
+// fetchBinary fetches one binary from url to dest and checks it
+// against the signed manifest: that it is big enough to be a
+// program, that its checksum matches, and that it is a program
+// for the release's platform.
+func fetchBinary(ctx context.Context, url string, rel *releaseInfo, dest string, progress func(downloadProgress)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
