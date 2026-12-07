@@ -17,13 +17,11 @@ func reviewAnswers(t *testing.T) *answers {
 	// looks for, so the source-dir stage is answered in any
 	// environment instead of depending on one machine's path.
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "deploy"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "cmd", "evesynapse"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"go.mod", filepath.Join("deploy", "setup.sh")} {
-		if err := os.WriteFile(filepath.Join(dir, f), []byte("test"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module evesynapse\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	a := &answers{dbLocal: false}
 	a.detectExisting()

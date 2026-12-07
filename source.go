@@ -42,8 +42,8 @@ func detectSourceDir() string {
 }
 
 // validateSourceDir checks that dir holds an EveSynapse source
-// tree: the repo's go.mod and the setup script the build runs
-// through. A bad path gets a plain error naming what is missing.
+// tree: the repo's go.mod and cmd/evesynapse package directory.
+// A bad path gets a plain error naming what is missing.
 func validateSourceDir(dir string) error {
 	if strings.TrimSpace(dir) == "" {
 		return fmt.Errorf("enter the folder the EveSynapse checkout is in")
@@ -58,8 +58,9 @@ func validateSourceDir(dir string) error {
 	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
 		return fmt.Errorf("%s does not look like the EveSynapse checkout (no go.mod there)", dir)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "deploy", "setup.sh")); err != nil {
-		return fmt.Errorf("%s does not look like the EveSynapse checkout (no deploy/setup.sh there)", dir)
+	cmdInfo, err := os.Stat(filepath.Join(dir, "cmd", "evesynapse"))
+	if err != nil || !cmdInfo.IsDir() {
+		return fmt.Errorf("%s does not look like the EveSynapse checkout (no cmd/evesynapse there)", dir)
 	}
 	return nil
 }

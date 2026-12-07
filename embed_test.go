@@ -1,10 +1,9 @@
 // Tests for the files the installer embeds and distributes
 // as one binary.
 //
-// setup.sh and trusted_keys.pem are copies of files from the
-// evesynapse repo (deploy/setup.sh and
-// internal/releasesig/trusted_keys.pem). They are synced by
-// copying them in when they change there; see the README.
+// setup.sh is maintained in this repo; trusted_keys.pem is a copy of
+// internal/releasesig/trusted_keys.pem from the evesynapse repo
+// (synced by copying it in when it changes there; see the README).
 // These tests check what this repo can check on its own: the
 // embedded copies match the files beside them, the embedded
 // setup.sh is a valid shell script that carries the dependency
