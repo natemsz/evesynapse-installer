@@ -2,7 +2,7 @@
 //
 // It asks the operator for the settings the app needs, shows a review
 // screen where every value can be changed, and then installs it:
-// the embedded deploy/setup.sh does the binary, database, settings
+// the embedded setup.sh does the binary, database, settings
 // and service on Linux. The app listens on 127.0.0.1:8080; the
 // operator arranges their own reverse proxy (Ferron, Caddy, nginx,
 // or Cloudflare Tunnel) to reach it from the internet. The bolt

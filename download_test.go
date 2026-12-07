@@ -1,13 +1,21 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -112,5 +120,127 @@ func TestDownloadBinaryPrefersForge(t *testing.T) {
 	}
 	if mirrorHits != 0 {
 		t.Errorf("mirror hits = %d, want 0: the forge's binary is used when it works", mirrorHits)
+	}
+}
+
+func testReleaseKey(t *testing.T) (ed25519.PrivateKey, []byte) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return priv, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+}
+
+func makeSignedBundle(t *testing.T, priv ed25519.PrivateKey, version string, sums map[string]string) []byte {
+	t.Helper()
+	manifest, err := json.Marshal(struct {
+		Version string            `json:"version"`
+		SHA256  map[string]string `json:"sha256"`
+	}{Version: version, SHA256: sums})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, manifest))
+	bundle, err := json.Marshal(struct {
+		Manifest   []byte   `json:"manifest"`
+		Signatures []string `json:"signatures"`
+	}{Manifest: manifest, Signatures: []string{sig}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bundle
+}
+
+func TestFetchProviderReleaseBundleAndFallback(t *testing.T) {
+	priv, pubPEM := testReleaseKey(t)
+	otherPriv, _ := testReleaseKey(t)
+	oldKeys := embeddedTrustedKeys
+	embeddedTrustedKeys = pubPEM
+	t.Cleanup(func() { embeddedTrustedKeys = oldKeys })
+
+	amdSum := strings.Repeat("aa", 32)
+	bundle := makeSignedBundle(t, priv, "1.0.7.6", map[string]string{"amd64": amdSum, "arm64": strings.Repeat("bb", 32)})
+	forgedBundle := makeSignedBundle(t, otherPriv, "1.0.7.6", map[string]string{"amd64": amdSum})
+	perManifest := []byte(`{"version":"1.0.1.2","arch":"amd64","sha256":"` + amdSum + `"}`)
+	perSig := []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, perManifest)) + "\n")
+
+	var serveBundle, forgeBundle bool
+	mux := http.NewServeMux()
+	// GitHub latest download endpoints.
+	mux.HandleFunc("/natemsz/evesynapse/releases/latest/download/latest.json", func(w http.ResponseWriter, r *http.Request) {
+		if !serveBundle {
+			http.NotFound(w, r)
+			return
+		}
+		if forgeBundle {
+			w.Write(forgedBundle)
+			return
+		}
+		w.Write(bundle)
+	})
+	mux.HandleFunc("/natemsz/evesynapse/releases/latest/download/latest-amd64.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(perManifest)
+	})
+	mux.HandleFunc("/natemsz/evesynapse/releases/latest/download/latest-amd64.json.sig", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(perSig)
+	})
+	// Forgejo releases endpoint serving only latest.json + binary.
+	var srvURL string
+	mux.HandleFunc("/api/v1/repos/EveSynapse/evesynapse/releases", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`[{"tag_name":"v1.0.7.6","draft":false,"assets":[{"name":"latest.json","browser_download_url":"` + srvURL + `/dl/latest.json"},{"name":"evesynapse-amd64","browser_download_url":"` + srvURL + `/dl/evesynapse-amd64"}]}]`))
+	})
+	mux.HandleFunc("/dl/latest.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(bundle)
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	srvURL = srv.URL
+
+	oldGH, oldFJ := githubBaseURL, forgejoBaseURL
+	githubBaseURL, forgejoBaseURL = srv.URL, srv.URL
+	t.Cleanup(func() { githubBaseURL, forgejoBaseURL = oldGH, oldFJ })
+
+	// Bundle present on GitHub (per-platform manifests absent or unused).
+	serveBundle = true
+	rel, err := fetchProviderRelease(t.Context(), "github", "amd64")
+	if err != nil {
+		t.Fatalf("github bundle fetch: %v", err)
+	}
+	if rel.Version != "1.0.7.6" || rel.Manifest.SHA256 != amdSum || rel.Manifest.Arch != "amd64" {
+		t.Fatalf("github bundle got %+v", rel)
+	}
+
+	// Forged bundle must be refused rather than treated as a transient error.
+	forgeBundle = true
+	_, err = fetchProviderRelease(t.Context(), "github", "amd64")
+	var refusal *refusalError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("forged bundle err = %v, want *refusalError", err)
+	}
+	forgeBundle = false
+
+	// Bundle absent (404) falls back to per-platform manifest + .sig.
+	serveBundle = false
+	rel, err = fetchProviderRelease(t.Context(), "github", "amd64")
+	if err != nil {
+		t.Fatalf("github per-platform fallback: %v", err)
+	}
+	if rel.Version != "1.0.1.2" || rel.Manifest.SHA256 != amdSum {
+		t.Fatalf("github fallback got %+v", rel)
+	}
+
+	// Forgejo release with only latest.json and binary succeeds.
+	rel, err = fetchProviderRelease(t.Context(), "forgejo", "amd64")
+	if err != nil {
+		t.Fatalf("forgejo bundle fetch: %v", err)
+	}
+	if rel.Version != "1.0.7.6" || rel.Manifest.SHA256 != amdSum {
+		t.Fatalf("forgejo bundle got %+v", rel)
 	}
 }

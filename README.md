@@ -117,24 +117,25 @@ installed.
 
 ## Syncing from the EveSynapse repo
 
-Two files in this repo are copies of files from the
+`setup.sh` (the Linux install script the installer embeds and runs)
+was removed from the main EveSynapse repo. The canonical copy now
+lives in this repo (`setup.sh`) and is maintained here directly.
+
+One file in this repo is still copied from the
 [EveSynapse repo](https://natems.dev/EveSynapse/evesynapse):
 
-- `setup.sh` is a copy of `deploy/setup.sh` (the Linux install
-  script the installer embeds and runs).
 - `trusted_keys.pem` is a copy of
   `internal/releasesig/trusted_keys.pem` (the release keys the
   installer checks a downloaded release against).
 
-When either changes in the EveSynapse repo, copy it in here:
+When `trusted_keys.pem` changes in the EveSynapse repo, copy it in
+here:
 
 ```
-cp <evesynapse-checkout>/deploy/setup.sh setup.sh
 cp <evesynapse-checkout>/internal/releasesig/trusted_keys.pem trusted_keys.pem
 ```
 
-The tests check the embedded copies match the files beside
-them.
+The tests check the embedded copies match the files beside them.
 
 ## Building it yourself
 

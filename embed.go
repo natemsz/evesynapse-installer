@@ -1,15 +1,13 @@
 // Embedded files the installer distributes as one binary.
 //
-// setup.sh is a byte-identical copy of deploy/setup.sh: the installer
-// runs the embedded copy instead of a setup.sh file sitting next to
-// it, so the installer ships as a single file. Keep it in sync:
-// embed_test.go fails when the copy drifts from deploy/setup.sh,
-// and the release workflow checks the hashes match before building.
+// setup.sh is the Linux install script the installer embeds and runs,
+// so the installer ships as a single file. Its canonical copy lives
+// in this repo.
 //
 // trusted_keys.pem is a copy of internal/releasesig/trusted_keys.pem
-// (public keys only). The installer checks a downloaded release's
-// signature against it before installing anything from the release
-// channel. The same sync rule applies.
+// from the main EveSynapse repo (public keys only). The installer
+// checks a downloaded release's signature against it before
+// installing anything from the release channel.
 package main
 
 import (

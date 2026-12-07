@@ -37,6 +37,7 @@ import (
 )
 
 const (
+	bundleManifestName  = "latest.json"
 	downloadMaxBytes    = 200 << 20 // a real build is ~90 MB
 	downloadMinBytes    = 1 << 20
 	downloadTimeout     = 5 * time.Minute
@@ -238,6 +239,15 @@ func verifyManifestSignature(trusted [][]byte, manifest, sigFile []byte) error {
 	return errors.New("the release's signature was not made by a trusted release key over this release (it may have been changed after it was signed)")
 }
 
+type httpStatusError struct {
+	statusCode int
+	status     string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("the server answered %s", e.status)
+}
+
 // httpGet fetches url with a User-Agent, returning the body when
 // the server answers 200, and an error naming the answer
 // otherwise. The body is capped at limit+1 bytes.
@@ -254,7 +264,7 @@ func httpGet(ctx context.Context, url string, limit int64) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("the server answered %s", resp.Status)
+		return nil, &httpStatusError{statusCode: resp.StatusCode, status: resp.Status}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
@@ -266,6 +276,44 @@ func httpGet(ctx context.Context, url string, limit int64) ([]byte, error) {
 	return body, nil
 }
 
+// openReleaseBundle verifies a combined latest.json bundle against
+// trusted and extracts the releaseManifest for platform. The bundle
+// format matches internal/releasesig/bundle.go: the signed manifest
+// bytes (base64 in JSON) and one base64 Ed25519 signature per key.
+func openReleaseBundle(trusted [][]byte, provider string, raw []byte, platform string) (releaseManifest, error) {
+	var file struct {
+		Manifest   []byte   `json:"manifest"`
+		Signatures []string `json:"signatures"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil || len(file.Manifest) == 0 {
+		return releaseManifest{}, &refusalError{why: "the release " + providerDisplayName(provider) + " served is not signed with a trusted release key: the release's signature file holds no signature"}
+	}
+	sig := []byte(strings.Join(file.Signatures, "\n"))
+	if err := verifyManifestSignature(trusted, file.Manifest, sig); err != nil {
+		return releaseManifest{}, &refusalError{why: "the release " + providerDisplayName(provider) + " served is not signed with a trusted release key: " + err.Error()}
+	}
+	var body struct {
+		Version string            `json:"version"`
+		SHA256  map[string]string `json:"sha256"`
+	}
+	if err := json.Unmarshal(file.Manifest, &body); err != nil || strings.TrimSpace(body.Version) == "" || len(body.SHA256) == 0 {
+		return releaseManifest{}, errors.New("the release information couldn't be read")
+	}
+	sum, ok := body.SHA256[platform]
+	if !ok {
+		return releaseManifest{}, fmt.Errorf("the newest release has no build for %q computers", platform)
+	}
+	sum = strings.ToLower(strings.TrimSpace(sum))
+	if _, err := hex.DecodeString(sum); err != nil || len(sum) != sha256.Size*2 {
+		return releaseManifest{}, errors.New("the release information couldn't be read")
+	}
+	return releaseManifest{
+		Version: body.Version,
+		Arch:    platform,
+		SHA256:  sum,
+	}, nil
+}
+
 // fetchProviderRelease asks one provider for the channel's
 // release: its manifest, checked against the trusted keys, and
 // the binary address. A provider that cannot be reached, or
@@ -274,41 +322,70 @@ func httpGet(ctx context.Context, url string, limit int64) ([]byte, error) {
 // (arm64, amd64), the operating system plus arch elsewhere
 // (windows-amd64, darwin-arm64).
 func fetchProviderRelease(ctx context.Context, provider, platform string) (*releaseInfo, error) {
-	manifestURL, sigURL, binaryURL, err := providerAssets(ctx, provider, platform)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := httpGet(ctx, manifestURL, maxManifestBytes)
-	if err != nil {
-		return nil, err
-	}
 	trusted, err := readTrustedKeys()
 	if err != nil {
 		return nil, err
 	}
-	sig, err := httpGet(ctx, sigURL, maxSigBytes)
-	if err != nil {
-		return nil, fmt.Errorf("the release's signature could not be fetched: %v", err)
+	var raw []byte
+	var manifestURL, sigURL, binaryURL string
+	if provider == "github" {
+		// Prefer the combined signed latest.json bundle, falling back
+		// to the per-platform manifest and .sig when the release only
+		// publishes those.
+		base := githubBaseURL + "/" + updateProject + "/releases/latest/download"
+		binaryURL = base + "/" + platformBinaryName(platform)
+		raw, err = httpGet(ctx, base+"/"+bundleManifestName, maxManifestBytes)
+		if err != nil {
+			var statusErr *httpStatusError
+			if !errors.As(err, &statusErr) || statusErr.statusCode != http.StatusNotFound {
+				return nil, err
+			}
+			raw = nil
+			manifestURL = base + "/" + platformManifestName(platform)
+			sigURL = manifestURL + ".sig"
+		}
+	} else {
+		manifestURL, sigURL, binaryURL, err = providerAssets(ctx, provider, platform)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if err := verifyManifestSignature(trusted, raw, sig); err != nil {
-		// A release whose signature does not check out is not a
-		// provider being down, it is a forgery being offered:
-		// stop here rather than trying the next mirror.
-		return nil, &refusalError{why: "the release " + providerDisplayName(provider) + " served is not signed with a trusted release key: " + err.Error()}
+	if raw == nil {
+		raw, err = httpGet(ctx, manifestURL, maxManifestBytes)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var m releaseManifest
-	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&m); err != nil {
-		return nil, errors.New("the release information couldn't be read")
-	}
-	m.SHA256 = strings.ToLower(strings.TrimSpace(m.SHA256))
-	if _, err := hex.DecodeString(m.SHA256); err != nil || len(m.SHA256) != sha256.Size*2 {
-		return nil, errors.New("the release information couldn't be read")
-	}
-	if strings.TrimSpace(m.Version) == "" {
-		return nil, errors.New("the release information couldn't be read")
-	}
-	if m.Arch != platform {
-		return nil, fmt.Errorf("the release is for %q computers, not %q", m.Arch, platform)
+	if sigURL == "" {
+		m, err = openReleaseBundle(trusted, provider, raw, platform)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		sig, err := httpGet(ctx, sigURL, maxSigBytes)
+		if err != nil {
+			return nil, fmt.Errorf("the release's signature could not be fetched: %v", err)
+		}
+		if err := verifyManifestSignature(trusted, raw, sig); err != nil {
+			// A release whose signature does not check out is not a
+			// provider being down, it is a forgery being offered:
+			// stop here rather than trying the next mirror.
+			return nil, &refusalError{why: "the release " + providerDisplayName(provider) + " served is not signed with a trusted release key: " + err.Error()}
+		}
+		if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&m); err != nil {
+			return nil, errors.New("the release information couldn't be read")
+		}
+		m.SHA256 = strings.ToLower(strings.TrimSpace(m.SHA256))
+		if _, err := hex.DecodeString(m.SHA256); err != nil || len(m.SHA256) != sha256.Size*2 {
+			return nil, errors.New("the release information couldn't be read")
+		}
+		if strings.TrimSpace(m.Version) == "" {
+			return nil, errors.New("the release information couldn't be read")
+		}
+		if m.Arch != platform {
+			return nil, fmt.Errorf("the release is for %q computers, not %q", m.Arch, platform)
+		}
 	}
 	return &releaseInfo{
 		Provider:  provider,
@@ -448,9 +525,11 @@ func wantAssetNames(platform string) [3]string {
 // pickAssets matches the wanted asset names against a release's
 // links, returning the manifest, signature and binary URLs.
 func pickAssets(tag string, want [3]string, links []namedURL) (string, string, string, error) {
-	var m, s, b string
+	var m, s, b, bundle string
 	for _, a := range links {
 		switch a.Name {
+		case bundleManifestName:
+			bundle = a.URL
 		case want[0]:
 			m = a.URL
 		case want[1]:
@@ -459,11 +538,14 @@ func pickAssets(tag string, want [3]string, links []namedURL) (string, string, s
 			b = a.URL
 		}
 	}
-	if m == "" {
-		return "", "", "", fmt.Errorf("release %s has no %s asset", tag, want[0])
-	}
 	if b == "" {
 		return "", "", "", fmt.Errorf("release %s has no %s asset", tag, want[2])
+	}
+	if bundle != "" {
+		return bundle, "", b, nil
+	}
+	if m == "" {
+		return "", "", "", fmt.Errorf("release %s has no %s asset", tag, want[0])
 	}
 	if s == "" {
 		return "", "", "", fmt.Errorf("release %s is not signed", tag)
