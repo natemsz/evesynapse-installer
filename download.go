@@ -1,6 +1,6 @@
 // Downloading the latest release, the way `evesynapse -update`
 // does it: the providers are tried in order, GitHub, then GitLab,
-// then natems.dev (Forgejo), and a single provider failing just
+// then forge.natems.dev (Forgejo), and a single provider failing just
 // moves on to the next. A release is only ever used when its
 // manifest's signature checks out against the release keys
 // embedded in this installer and the binary matches the checksum
@@ -56,7 +56,7 @@ var (
 	githubBaseURL    = "https://github.com"
 	githubAPIBaseURL = "https://api.github.com"
 	gitlabAPIBaseURL = "https://gitlab.com/api/v4"
-	forgejoBaseURL   = "https://natems.dev"
+	forgejoBaseURL   = "https://forge.natems.dev"
 
 	// releaseMirrorBaseURL is the project's own release mirror,
 	// a Cloudflare R2 bucket served from cdn.synap6.io. A var so
@@ -116,7 +116,7 @@ func providerDisplayName(p string) string {
 	case "gitlab":
 		return "GitLab"
 	case "forgejo":
-		return "natems.dev"
+		return "forge.natems.dev"
 	}
 	return p
 }
@@ -126,7 +126,7 @@ func providerDisplayName(p string) string {
 var providerDownloadPages = []string{
 	"https://github.com/natemsz/evesynapse/releases/latest",
 	"https://gitlab.com/natemsz/evesynapse/-/releases",
-	"https://natems.dev/EveSynapse/evesynapse/releases",
+	"https://forge.natems.dev/EveSynapse/evesynapse/releases",
 }
 
 // compareVersions orders dotted numeric versions: -1 when a is
@@ -599,7 +599,7 @@ func fetchLatestRelease(ctx context.Context, platform string, report func(provid
 type allProvidersFailedError struct{ first error }
 
 func (e *allProvidersFailedError) Error() string {
-	return "could not reach the latest release from GitHub, GitLab or natems.dev (" + e.first.Error() + "). " +
+	return "could not reach the latest release from GitHub, GitLab or forge.natems.dev (" + e.first.Error() + "). " +
 		"Download the release by hand from one of these pages: " +
 		strings.Join(providerDownloadPages, ", ") +
 		", then run this installer again with the download, or run setup.sh from the release."

@@ -47,7 +47,7 @@ jobs:
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     env:
-      FORGEJO_API: https://natems.dev/api/v1/repos/EveSynapse/evesynapse-installer
+      FORGEJO_API: https://forge.natems.dev/api/v1/repos/EveSynapse/evesynapse-installer
       FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
     steps:
       - name: Check out the source

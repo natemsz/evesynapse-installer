@@ -8,7 +8,7 @@ value can be changed, and then installs it.
 ## Getting it
 
 Download the installer for your platform from the
-[releases](https://natems.dev/EveSynapse/evesynapse-installer/releases)
+[releases](https://forge.natems.dev/EveSynapse/evesynapse-installer/releases)
 (or [GitHub](https://github.com/natemsz/evesynapse-installer/releases)):
 
 - `evesynapse-installer-linux-amd64`, `evesynapse-installer-linux-arm64`
@@ -87,7 +87,7 @@ local authentication, the same as the EnterpriseDB default.
 ## How it picks the app build
 
 The installer downloads the latest EveSynapse release: GitHub,
-then GitLab, then natems.dev (Forgejo). A release is only ever
+then GitLab, then forge.natems.dev (Forgejo). A release is only ever
 used when its manifest's signature checks out against the
 release keys in `trusted_keys.pem` and the binary matches the
 checksum that signed manifest names. The download is checked
@@ -122,7 +122,7 @@ was removed from the main EveSynapse repo. The canonical copy now
 lives in this repo (`setup.sh`) and is maintained here directly.
 
 One file in this repo is still copied from the
-[EveSynapse repo](https://natems.dev/EveSynapse/evesynapse):
+[EveSynapse repo](https://forge.natems.dev/EveSynapse/evesynapse):
 
 - `trusted_keys.pem` is a copy of
   `internal/releasesig/trusted_keys.pem` (the release keys the
