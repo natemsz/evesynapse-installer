@@ -5,7 +5,10 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/binary"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -278,5 +281,42 @@ func TestUnzipRefusesEscape(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "escape.txt")); err == nil {
 		t.Errorf("unzip wrote the escaping file")
+	}
+}
+
+// The fetch hosts do not answer a HEAD the way the check once
+// assumed: go.dev refuses it with 405 and the EnterpriseDB
+// directory answers 403. A GET that gets any answer below 500
+// proves the host is reachable.
+func TestProbeFetchHosts(t *testing.T) {
+	headRefused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer headRefused.Close()
+	forbidden := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer forbidden.Close()
+	if err := probeFetchHosts(context.Background(), http.DefaultClient, headRefused.URL, forbidden.URL); err != nil {
+		t.Errorf("probeFetchHosts on reachable hosts: %v", err)
+	}
+
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer broken.Close()
+	if err := probeFetchHosts(context.Background(), http.DefaultClient, broken.URL); err == nil {
+		t.Errorf("probeFetchHosts accepted a 502 answer")
+	}
+
+	unreachable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	unreachableURL := unreachable.URL
+	unreachable.Close()
+	if err := probeFetchHosts(context.Background(), http.DefaultClient, unreachableURL); err == nil {
+		t.Errorf("probeFetchHosts accepted an unreachable host")
 	}
 }
