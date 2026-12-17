@@ -656,19 +656,31 @@ func startNow(ctx context.Context, a *answers, binPath string, line func(string)
 // no network cannot be provisioned, and that is said up front
 // rather than halfway through the install.
 func checkFetchNetwork(ctx context.Context) error {
+	return probeFetchHosts(ctx, http.DefaultClient,
+		"https://go.dev/dl/", "https://get.enterprisedb.com/postgresql/")
+}
+
+// probeFetchHosts asks each host for its download directory
+// with a GET and closes the body unread: only the answer
+// matters, not the page. A HEAD is not used because go.dev
+// answers it 405, and an exact 200 is not required because
+// the EnterpriseDB directory answers 403. Any answer below
+// 500 proves the host is reachable; the real download paths
+// are checked when they are fetched.
+func probeFetchHosts(ctx context.Context, client *http.Client, urls ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	for _, url := range []string{"https://go.dev/dl/", "https://get.enterprisedb.com/postgresql/"} {
-		req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+	for _, url := range urls {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return err
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			return fmt.Errorf("could not reach %s: %v", url, err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode >= 500 {
 			return fmt.Errorf("%s answered %s", url, resp.Status)
 		}
 	}
