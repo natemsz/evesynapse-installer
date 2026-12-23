@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -358,5 +359,49 @@ func TestStartServerSaysWhy(t *testing.T) {
 	err := startServer(dir, dir, dir)
 	if err == nil || !strings.Contains(err.Error(), "could not start server") || !strings.Contains(err.Error(), "port in use") {
 		t.Errorf("the error does not say why: %v", err)
+	}
+}
+
+// TestStartScript: the script starts the installer's PostgreSQL
+// before the app when it is stopped, and leaves PostgreSQL alone
+// when the app's database is somewhere else.
+func TestStartScript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in programs are shell scripts")
+	}
+	for _, tc := range []struct{ databaseURL, want string }{
+		{"postgres://evesynapse:x@localhost:5432/evesynapse", "status\nstart\napp\n"},
+		{"postgres://evesynapse:x@db.example.com:5432/evesynapse", "app\n"},
+	} {
+		dir := filepath.Join(t.TempDir(), "Eve Synapse")
+		bin := filepath.Join(dir, "postgres", "pgsql", "bin")
+		for path, body := range map[string]string{
+			filepath.Join(bin, "initdb"):                         "",
+			filepath.Join(dir, "postgres", "data", "PG_VERSION"): "18\n",
+			filepath.Join(dir, ".env"):                           "DATABASE_URL=" + tc.databaseURL + "\n",
+			filepath.Join(bin, "pg_ctl"):                         "#!/bin/sh\nfor a; do last=$a; done\necho \"$last\" >> ran\n[ \"$last\" = start ]\n",
+			filepath.Join(dir, "evesynapse"):                     "#!/bin/sh\necho app >> ran\n",
+		} {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script, err := writeStartScript(dir, filepath.Join(dir, "evesynapse"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(script).CombinedOutput(); err != nil {
+			t.Fatalf("the script failed: %v (%s)", err, out)
+		}
+		ran, err := os.ReadFile(filepath.Join(dir, "ran"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(ran) != tc.want {
+			t.Errorf("with %s the script ran %q, want %q", tc.databaseURL, ran, tc.want)
+		}
 	}
 }

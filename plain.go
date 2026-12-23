@@ -165,7 +165,7 @@ func plainDoneNotes(a *answers) {
 		if a.dbLocal {
 			fmt.Println("  PostgreSQL is at " + a.installDir + string(os.PathSeparator) + "postgres")
 		}
-		fmt.Println("  EveSynapse is set to start at login; run it by hand with: " + a.installDir + string(os.PathSeparator) + exeName())
+		fmt.Println("  " + a.startNote())
 	}
 	fmt.Println("  Your reverse proxy is yours to arrange: point Ferron, Caddy,")
 	fmt.Println("  nginx, or a Cloudflare Tunnel at " + strings.TrimPrefix(a.siteURL(), "http://") + " to reach it")
@@ -394,6 +394,15 @@ func plainPrompts(a *answers, r *bufio.Reader, dryRun bool) error {
 		} else {
 			a.orgContact = orgNew
 		}
+	}
+
+	// Starting by itself.
+	if !a.given["autostart"] {
+		choice, err := askChoice(r, autostartQuestion, autostartOptions(), 0)
+		if err != nil {
+			return err
+		}
+		a.autostart = choice == 0
 	}
 	return nil
 }

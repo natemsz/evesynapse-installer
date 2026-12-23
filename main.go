@@ -121,6 +121,8 @@ type answers struct {
 	// does not count: the operator still sees that prompt.
 	given map[string]bool
 
+	autostart    bool   // start EveSynapse at login, or at boot on Linux
+	startScript  string // macOS and Windows: the script that starts it
 	startWarning string // a service that would not start, for the done screen
 }
 
@@ -299,6 +301,21 @@ type reviewRow struct {
 	isSet   bool   // has a value, not just the app's default
 }
 
+// autostartLabel names the moment the app starts by itself.
+func autostartLabel() string {
+	if isLinux() {
+		return "Start with this computer"
+	}
+	return "Start at login"
+}
+
+// autostartOptions are the two answers, the default first.
+func autostartOptions() []string {
+	return []string{autostartLabel() + " (recommended)", "I will start it myself"}
+}
+
+const autostartQuestion = "Should EveSynapse start by itself?"
+
 // fieldValue returns the prompt-backed value of a key, when it has one.
 func (a *answers) fieldValue(key string) (string, bool) {
 	switch key {
@@ -410,6 +427,14 @@ func (a *answers) reviewRows(all bool) []reviewRow {
 		}
 		rows = append(rows, reviewRow{setting: "Install source", value: v, source: orgNew, group: "Install", help: "Where the program comes from.", edit: "source", isSet: true})
 	}
+	auto := reviewRow{setting: autostartLabel(), value: "yes", source: orgNew, group: "Install", help: "Starts the database the installer set up too.", edit: "autostart", isSet: true}
+	if isLinux() {
+		auto.help = "The systemd service is enabled."
+	}
+	if !a.autostart {
+		auto.value = "no"
+	}
+	rows = append(rows, auto)
 	for _, group := range settingGroups {
 		for _, s := range settingsCatalog {
 			if s.Group != group {
@@ -591,6 +616,17 @@ func presetInputs(a *answers, sourceFlag, sourceDirFlag string) error {
 			a.orgContact = orgNew
 		}
 	}
+	if v, ok := os.LookupEnv("EVESYNAPSE_AUTOSTART"); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "on":
+			a.autostart = true
+		case "off":
+			a.autostart = false
+		default:
+			return fmt.Errorf("EVESYNAPSE_AUTOSTART must be on or off, not %q", v)
+		}
+		a.given["autostart"] = true
+	}
 	return nil
 }
 
@@ -600,7 +636,7 @@ func main() {
 	sourceDirFlag := flag.String("source-dir", "", "source folder for --source=build")
 	flag.Parse()
 
-	a := answers{dbLocal: true}
+	a := answers{dbLocal: true, autostart: true}
 	a.detectExisting()
 	if err := presetInputs(&a, *sourceFlag, *sourceDirFlag); err != nil {
 		fmt.Fprintln(os.Stderr, "installer:", err)

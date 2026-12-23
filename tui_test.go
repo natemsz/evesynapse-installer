@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -51,5 +52,25 @@ func TestFailedScreenShowsTheError(t *testing.T) {
 		if !strings.Contains(screen, want) {
 			t.Errorf("the screen does not show %q:\n%s", want, screen)
 		}
+	}
+}
+
+// TestAutostartCanBeTurnedOff: the question starts on yes, and the
+// other answer reaches the review.
+func TestAutostartCanBeTurnedOff(t *testing.T) {
+	m := newModel(&answers{autostart: true, given: map[string]bool{}}, false)
+	m.width, m.height = 100, 60
+	m.enterStage(stageAutostart)
+	if m.choice != 0 {
+		t.Errorf("the question starts on answer %d, want the recommended one", m.choice)
+	}
+	var next tea.Model = m
+	next, _ = next.Update(tea.KeyMsg{Type: tea.KeyDown})
+	next, _ = next.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if next.(model).a.autostart {
+		t.Error("choosing the other answer left autostart on")
+	}
+	if screen := stripANSI(next.View()); !strings.Contains(screen, autostartLabel()) {
+		t.Errorf("the review does not list the choice:\n%s", screen)
 	}
 }

@@ -36,6 +36,7 @@ const (
 	stageClientSecret
 	stageCallback
 	stageContact
+	stageAutostart
 	stageReview
 	stageEdit
 	stageInstall
@@ -256,6 +257,8 @@ func (m *model) needsStage(s stage) bool {
 		return !a.given["callback"] && a.existingEnv["EVE_CALLBACK_URL"] == ""
 	case stageContact:
 		return !a.given["contact"] && a.existingEnv["ESI_CONTACT"] == ""
+	case stageAutostart:
+		return !a.given["autostart"]
 	}
 	return true
 }
@@ -265,6 +268,7 @@ func (m *model) needsStage(s stage) bool {
 var stageOrder = []stage{
 	stageSource, stageSourceDir, stageDownload, stageDB, stageDBURL,
 	stageClientID, stageClientSecret, stageCallback, stageContact,
+	stageAutostart,
 }
 
 // advanceFrom moves to the next stage after s that has anything
@@ -343,6 +347,11 @@ func (m *model) enterStage(s stage) tea.Cmd {
 		m.startPrompt(s, "https://your-host/auth/callback", v, false)
 	case stageContact:
 		m.startPrompt(s, "Contact email", a.contact, false)
+	case stageAutostart:
+		m.choice = 0
+		if !a.autostart {
+			m.choice = 1
+		}
 	}
 	return nil
 }
@@ -431,6 +440,18 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.a.databaseURL = ""
 			}
 			return m, m.advanceFrom(stageDB)
+		}
+		return m, nil
+
+	case stageAutostart:
+		switch msg.String() {
+		case "up", "k":
+			m.choice = 0
+		case "down", "j":
+			m.choice = 1
+		case "enter":
+			m.a.autostart = m.choice == 0
+			return m, m.advanceFrom(stageAutostart)
 		}
 		return m, nil
 
@@ -758,6 +779,9 @@ func (m model) stageBody(h int) string {
 			"CCP uses it to reach you about your application. Leave it blank to skip it.",
 		}, m.input.View(), promptHint)
 
+	case stageAutostart:
+		return m.promptBody(autostartQuestion, nil, m.choiceBlock(autostartOptions()), choiceHint)
+
 	case stageEdit:
 		s, _ := settingFor(m.editKey)
 		help := []string{s.Help}
@@ -832,7 +856,7 @@ func (m *model) doneNotes() string {
 		if a.dbLocal {
 			b.WriteString("  PostgreSQL is at " + filepath.Join(a.installDir, "postgres") + "\n")
 		}
-		b.WriteString("  EveSynapse is set to start at login; run it by hand with: " + filepath.Join(a.installDir, exeName()) + "\n")
+		b.WriteString("  " + a.startNote() + "\n")
 	}
 	b.WriteString("  Your reverse proxy is yours to arrange: point Ferron, Caddy,\n")
 	b.WriteString("  nginx, or a Cloudflare Tunnel at " + strings.TrimPrefix(a.siteURL(), "http://") + " to reach it\n")

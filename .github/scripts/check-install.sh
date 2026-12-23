@@ -4,7 +4,10 @@
 # Installs EveSynapse on this machine the way a person would: into
 # a new folder, with every default taken, with the PostgreSQL the
 # installer fetches. Passes when the site answers. Then it stops
-# everything and installs again over the same folder.
+# everything, PostgreSQL too, and expects the site back:
+#   - from the login item alone, as after a restart
+#   - from a second install over the same folder, with starting at
+#     login turned off, which also has to remove the login item
 set -euo pipefail
 
 installer="$1"
@@ -75,12 +78,33 @@ stop_all() {
   "$dir/postgres/pgsql/bin/pg_ctl" -D "$dir/postgres/data" -m fast stop
 }
 
+has_login_item() {
+  if [ "$RUNNER_OS" = Windows ]; then
+    schtasks //query //tn EveSynapse > /dev/null 2>&1
+  else
+    [ -f "$plist" ]
+  fi
+}
+
 mkdir -p "$dir"
 echo "=== A new install"
 install_app
 wait_for_site
+if ! has_login_item; then echo "There is no login item."; exit 1; fi
 stop_all
-echo "=== The same folder again"
+
+echo "=== The login item, with everything stopped"
+if [ "$RUNNER_OS" = Windows ]; then
+  schtasks //run //tn EveSynapse
+else
+  launchctl load "$plist"
+fi
+wait_for_site
+stop_all
+
+echo "=== The same folder again, not starting at login"
+export EVESYNAPSE_AUTOSTART=off
 install_app
 wait_for_site
+if has_login_item; then echo "The login item is still there."; exit 1; fi
 stop_all

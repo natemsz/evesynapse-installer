@@ -92,7 +92,7 @@ jobs:
         run: |
           mkdir -p dist
           CGO_ENABLED=0 go build -o "dist/evesynapse-installer$(go env GOEXE)" .
-      - name: Install EveSynapse twice
+      - name: Install EveSynapse
         run: .github/scripts/check-install.sh "$PWD/dist/evesynapse-installer$(go env GOEXE)"
       - name: Report the result to Forgejo
         if: always()

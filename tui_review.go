@@ -211,6 +211,9 @@ func (m model) handleReviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.returnToReview = true
 			m.a.given["databaseURL"] = false
 			return m, m.enterStage(stageDB)
+		case cur.edit == "autostart":
+			m.returnToReview = true
+			return m, m.enterStage(stageAutostart)
 		default:
 			m.openEditor(cur.key)
 			return m, textinput.Blink

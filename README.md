@@ -31,8 +31,8 @@ before installing) and `--source=build|download`. Every prompt
 is settable by environment variable (`EVESYNAPSE_SOURCE`,
 `EVESYNAPSE_SOURCE_DIR`, `EVESYNAPSE_DATABASE_URL`,
 `EVESYNAPSE_EVE_CLIENT_ID`, `EVESYNAPSE_EVE_CLIENT_SECRET`,
-`EVESYNAPSE_ESI_CONTACT`), so a scripted install works with
-no prompts. When stdout is not a terminal, the prompts are
+`EVESYNAPSE_ESI_CONTACT`, `EVESYNAPSE_AUTOSTART=on|off`), so a
+scripted install works with no prompts. When stdout is not a terminal, the prompts are
 plain questions on stdin/stdout instead of the full-screen
 interface.
 
@@ -57,6 +57,12 @@ it fails partway and leaves you to finish it by hand.
   (launchd).
 - **Windows** (amd64, arm64): the same, with the app set to
   start at logon (scheduled task).
+
+Starting by itself is a question in the install, on by default.
+On macOS and Windows the installer writes a start script,
+`start-evesynapse.sh` or `start-evesynapse.cmd`, that starts the
+PostgreSQL it set up and then the app. The login item runs that
+script; with the option off, run it yourself.
 
 The app listens on 127.0.0.1:8080. Your reverse proxy is yours
 to arrange: point Ferron, Caddy, nginx, or a Cloudflare Tunnel
