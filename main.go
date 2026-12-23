@@ -85,7 +85,7 @@ type answers struct {
 	source     string // build or download
 	sourceDir  string // build path: the checkout
 	arch       string // detected CPU kind: amd64 or arm64
-	installDir string // Linux: /opt/evesynapse; elsewhere: where the binary goes
+	installDir string // Linux: /opt/evesynapse; elsewhere: newInstallDir, or where an install is
 
 	dbLocal      bool   // true: provision local PostgreSQL; false: use DATABASE_URL
 	databaseURL  string // only when dbLocal is false
@@ -132,6 +132,7 @@ type answers struct {
 
 	autostart    bool   // start EveSynapse at login, or at boot on Linux
 	startScript  string // macOS and Windows: the script that starts it
+	inStartMenu  bool   // Windows: the Start menu has an entry for it
 	startWarning string // a service that would not start, for the done screen
 }
 
@@ -218,8 +219,10 @@ func (a *answers) detectExisting() {
 	if isLinux() {
 		a.installDir = "/opt/evesynapse"
 	} else {
-		cwd, _ := os.Getwd()
-		a.installDir = cwd
+		a.installDir = newInstallDir()
+		if cwd, err := os.Getwd(); err == nil && holdsInstall(cwd) {
+			a.installDir = cwd
+		}
 	}
 	a.hasLocalPG = commandAvailable("psql") || serviceActive("postgresql")
 
@@ -439,6 +442,18 @@ func (a *answers) reviewRows(all bool) []reviewRow {
 		}
 		rows = append(rows, reviewRow{setting: "Install source", value: v, source: orgNew, group: "Install", help: "Where the program comes from.", edit: "source", isSet: true})
 	}
+	if !isLinux() {
+		folder := reviewRow{setting: "Install folder", value: a.installDir, source: orgDefault, group: "Install", help: "The settings and database go here too.", edit: "folder", isSet: true}
+		if a.source == sourceBuild {
+			folder.help = "The start script and database go here."
+		}
+		if a.installed {
+			folder.source = orgPresent
+		} else if a.installDir != newInstallDir() {
+			folder.source = orgNew
+		}
+		rows = append(rows, folder)
+	}
 	auto := reviewRow{setting: autostartLabel(), value: "yes", source: orgNew, group: "Install", help: "Starts the database the installer set up too.", edit: "autostart", isSet: true}
 	if isLinux() {
 		auto.help = "The systemd service is enabled."
@@ -638,6 +653,11 @@ func presetInputs(a *answers, sourceFlag, sourceDirFlag string) error {
 			return fmt.Errorf("EVESYNAPSE_AUTOSTART must be on or off, not %q", v)
 		}
 		a.given["autostart"] = true
+	}
+	if v := os.Getenv("EVESYNAPSE_INSTALL_DIR"); v != "" {
+		if err := a.setInstallDir(v); err != nil {
+			return fmt.Errorf("EVESYNAPSE_INSTALL_DIR: %v", err)
+		}
 	}
 	return nil
 }

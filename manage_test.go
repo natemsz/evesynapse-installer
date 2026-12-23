@@ -280,6 +280,112 @@ func TestClaimPostgres(t *testing.T) {
 	}
 }
 
+// TestWindowsInstallFolder: a new install goes to the account's programs
+// folder and nothing goes where the installer was downloaded to. An
+// install that is somewhere else already stays there.
+func TestWindowsInstallFolder(t *testing.T) {
+	put := func(t *testing.T, dir string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, startScriptName()), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	setUp := func(t *testing.T) (downloads, programs string) {
+		onStandInMac(t)
+		goos = "windows"
+		runCmd = func(string, ...string) (string, error) { return "", os.ErrNotExist }
+		local := t.TempDir()
+		t.Setenv("XDG_CACHE_HOME", local)
+		t.Setenv("LOCALAPPDATA", local)
+		downloads = t.TempDir()
+		t.Chdir(downloads)
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return downloads, filepath.Join(cache, "Programs", "EveSynapse")
+	}
+	// The same folder can have two names, as /tmp has on macOS.
+	same := func(a, b string) bool {
+		x, _ := filepath.EvalSymlinks(a)
+		y, _ := filepath.EvalSymlinks(b)
+		return a == b || x != "" && x == y
+	}
+
+	t.Run("new", func(t *testing.T) {
+		_, programs := setUp(t)
+		a := &answers{}
+		a.detectExisting()
+		if a.installed || a.installDir != programs {
+			t.Errorf("a new install goes to %s, want %s", a.installDir, programs)
+		}
+	})
+	t.Run("one in the downloads folder", func(t *testing.T) {
+		downloads, _ := setUp(t)
+		put(t, downloads)
+		a := &answers{}
+		a.detectExisting()
+		if !a.installed || !same(a.installDir, downloads) {
+			t.Errorf("found %t in %s, want the one in %s", a.installed, a.installDir, downloads)
+		}
+	})
+	t.Run("one it remembers", func(t *testing.T) {
+		setUp(t)
+		earlier := &answers{installDir: put(t, t.TempDir())}
+		if err := earlier.writeRecord(); err != nil {
+			t.Fatal(err)
+		}
+		a := &answers{}
+		a.detectExisting()
+		if !a.installed || a.installDir != earlier.installDir {
+			t.Errorf("found %t in %s, want the one in %s", a.installed, a.installDir, earlier.installDir)
+		}
+		if err := a.setInstallDir(t.TempDir()); err == nil {
+			t.Error("an install that is there moved to another folder")
+		}
+	})
+}
+
+// TestSetInstallDir: a folder that holds something else, or can't be
+// written to, is refused before anything is installed.
+func TestSetInstallDir(t *testing.T) {
+	onStandInMac(t)
+	free, theirs, ours := t.TempDir(), t.TempDir(), t.TempDir()
+	file := filepath.Join(theirs, ".env")
+	if err := os.WriteFile(file, []byte("DISCORD_BOT_TOKEN=abc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ours, startScriptName()), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		dir string
+		ok  bool
+	}{
+		{free, true},
+		{filepath.Join(free, "Games & tools", "EveSynapse"), true},
+		{theirs, false},
+		{ours, false},
+		{filepath.Join(file, "EveSynapse"), false},
+		{"EveSynapse", false},
+		{"", false},
+	} {
+		a := &answers{installDir: "/before"}
+		err := a.setInstallDir(tc.dir)
+		want := "/before"
+		if tc.ok {
+			want = tc.dir
+		}
+		if (err == nil) != tc.ok || a.installDir != want {
+			t.Errorf("%q: the folder is %s, error %v", tc.dir, a.installDir, err)
+		}
+	}
+	if left := filesIn(t, free); len(left) != 0 {
+		t.Errorf("checking the folder left %q in it", left)
+	}
+}
+
 // TestDeletingDataTakesTwoAnswers: the menu starts on updating, and
 // deleting the data asks again, starting on going back.
 func TestDeletingDataTakesTwoAnswers(t *testing.T) {

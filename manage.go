@@ -216,9 +216,71 @@ func holdsParts(dir string) bool {
 		isFile(filepath.Join(postgresHome(dir), "data", "PG_VERSION"))
 }
 
+// newInstallDir is where a new install on macOS or Windows goes. On
+// Windows that is the folder for programs one account installs. The app
+// keeps its settings and updates itself there, which Program Files
+// allows only with admin rights.
+func newInstallDir() string {
+	if goos == "windows" {
+		if dir, err := os.UserCacheDir(); err == nil { // %LocalAppData%
+			return filepath.Join(dir, "Programs", "EveSynapse")
+		}
+	}
+	cwd, _ := os.Getwd()
+	return cwd
+}
+
+// setInstallDir puts a new install in a folder the person names.
+func (a *answers) setInstallDir(dir string) error {
+	dir = filepath.Clean(expandPath(strings.TrimSpace(dir)))
+	switch {
+	case isLinux():
+		return fmt.Errorf("on Linux the folder is always %s", a.installDir)
+	case dir == a.installDir:
+		return nil
+	case a.installed:
+		return fmt.Errorf("EveSynapse is in %s already. Uninstall it before you install it in another folder", a.installDir)
+	case !filepath.IsAbs(dir):
+		return errors.New("enter the full path of the folder")
+	case holdsInstall(dir):
+		return fmt.Errorf("there is an EveSynapse in %s. Run the installer in that folder to update or repair it", dir)
+	case isFile(filepath.Join(dir, ".env")):
+		return fmt.Errorf("another program keeps its settings in %s. Choose an empty folder", dir)
+	}
+	if err := canWriteIn(dir); err != nil {
+		return err
+	}
+	a.installDir = dir
+	return nil
+}
+
+// canWriteIn reports whether this account can put files in dir, or
+// make it when it isn't there yet.
+func canWriteIn(dir string) error {
+	for {
+		fi, err := os.Stat(dir)
+		if err == nil && !fi.IsDir() {
+			return fmt.Errorf("%s is not a folder", dir)
+		}
+		if err == nil {
+			f, err := os.CreateTemp(dir, ".evesynapse-*")
+			if err != nil {
+				return fmt.Errorf("this account can't write in %s", dir)
+			}
+			f.Close()
+			return os.Remove(f.Name())
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return fmt.Errorf("there is no %s", dir)
+		}
+		dir = parent
+	}
+}
+
 // findInstall sets installed, and what the earlier install chose and
-// made. On macOS and Windows the folder the installer runs in comes
-// first, then the one it remembers.
+// made. On macOS and Windows an install in installDir comes first, then
+// the one the installer remembers.
 func (a *answers) findInstall() {
 	rec, ok := readRecord()
 	if isLinux() {
@@ -889,6 +951,9 @@ func uninstallLocal(a *answers, next func(), note func(string)) error {
 		return err
 	}
 	if err := removeLoginItem(); err != nil {
+		return err
+	}
+	if err := removeStartMenuEntry(); err != nil {
 		return err
 	}
 	next()

@@ -659,6 +659,13 @@ func startLocalApp(ctx context.Context, a *answers, binPath string, line func(st
 		a.startWarning = strings.TrimSpace(a.startWarning + " " + s)
 		line(s)
 	}
+	if goos == "windows" {
+		if err := addStartMenuEntry(script); err != nil {
+			warn("EveSynapse is not in the Start menu: " + err.Error() + ".")
+		} else {
+			a.inStartMenu = true
+		}
+	}
 	started := false
 	if a.autostart {
 		if started, err = addLoginItem(script); err != nil {
@@ -738,7 +745,10 @@ func writeStartScript(a *answers, binPath string) (string, error) {
 			"@echo off",
 			"rem Starts EveSynapse, and its PostgreSQL when the installer set one up.",
 			"title EveSynapse",
-			`cd /d "%~dp0"`)
+			`cd /d "%~dp0"`,
+			"rem The Start menu entry opens the site too, at once or when it answers.",
+			`if "%~1"=="open" curl -sfo nul `+a.siteURL()+`/healthz && start "" `+a.siteURL()+`/ && exit /b`,
+			`if "%~1"=="open" start "" /b cmd /c "curl -sfo nul --retry 60 --retry-delay 1 --retry-connrefused `+a.siteURL()+`/healthz && start `+a.siteURL()+`/"`)
 		if startPG {
 			lines = append(lines, pgCtl+" status >nul 2>&1 || "+pgCtl+" -l "+pgLog+" start")
 		}
@@ -873,6 +883,36 @@ func removeLoginItem() error {
 		return removeLoginTask()
 	}
 	return nil
+}
+
+// startMenuEntry is the shortcut in this account's Start menu.
+func startMenuEntry() (string, error) {
+	dir, err := os.UserConfigDir() // %AppData%
+	return filepath.Join(dir, "Microsoft", "Windows", "Start Menu", "Programs", "EveSynapse.lnk"), err
+}
+
+// addStartMenuEntry puts the start script in the Start menu.
+func addStartMenuEntry(script string) error {
+	entry, err := startMenuEntry()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(entry), 0o755); err != nil {
+		return err
+	}
+	return saveShortcut(entry, script, "open")
+}
+
+// removeStartMenuEntry takes the entry away, if there is one.
+func removeStartMenuEntry() error {
+	if goos != "windows" {
+		return nil
+	}
+	entry, err := startMenuEntry()
+	if err != nil {
+		return err
+	}
+	return removeAll(entry)
 }
 
 // startCommand is the Windows command line that runs script in a
