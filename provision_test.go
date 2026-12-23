@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGoVersionAtLeast(t *testing.T) {
@@ -113,9 +116,11 @@ func TestPlatformNames(t *testing.T) {
 }
 
 func TestPackageManager(t *testing.T) {
-	// This machine is Ubuntu, so apt is the answer; the test
-	// pins that the detection names a real manager, not that
-	// it names a particular one on every machine.
+	if !isLinux() {
+		t.Skip("only the Linux install uses a package manager")
+	}
+	// The test pins that the detection names a real manager, not
+	// that it names a particular one on every machine.
 	pm := packageManager()
 	switch pm {
 	case "apt", "dnf", "pacman", "zypper":
@@ -207,7 +212,7 @@ func TestFindPostgresBin(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tool := range []string{"initdb", "pg_ctl", "psql"} {
-		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		if err := os.WriteFile(pgBin(bin, tool), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -224,7 +229,7 @@ func TestFindPostgresBin(t *testing.T) {
 	if err := os.MkdirAll(bin2, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin2, "initdb"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.WriteFile(pgBin(bin2, "initdb"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	got, err = findPostgresBin(dir2)
@@ -318,5 +323,87 @@ func TestProbeFetchHosts(t *testing.T) {
 	unreachable.Close()
 	if err := probeFetchHosts(context.Background(), http.DefaultClient, unreachableURL); err == nil {
 		t.Errorf("probeFetchHosts accepted an unreachable host")
+	}
+}
+
+// TestStartServerLeavesTheServerRunning: the server keeps pg_ctl's
+// output open for as long as it runs, and the install must not wait
+// for that. The stand-in pg_ctl leaves a process behind the same way.
+func TestStartServerLeavesTheServerRunning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in pg_ctl is a shell script")
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\nsleep 20 &\necho started\n"
+	if err := os.WriteFile(filepath.Join(dir, "pg_ctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	if err := startServer(dir, dir, dir); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("startServer waited %s for the server it started", took)
+	}
+}
+
+// TestStartServerSaysWhy: a failed start carries what pg_ctl and
+// the server's log said.
+func TestStartServerSaysWhy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in pg_ctl is a shell script")
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho could not start server\necho port in use >> \"$4\"\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "pg_ctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := startServer(dir, dir, dir)
+	if err == nil || !strings.Contains(err.Error(), "could not start server") || !strings.Contains(err.Error(), "port in use") {
+		t.Errorf("the error does not say why: %v", err)
+	}
+}
+
+// TestStartScript: the script starts the installer's PostgreSQL
+// before the app when it is stopped, and leaves PostgreSQL alone
+// when the app's database is somewhere else.
+func TestStartScript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in programs are shell scripts")
+	}
+	for _, tc := range []struct{ databaseURL, want string }{
+		{"postgres://evesynapse:x@localhost:5432/evesynapse", "status\nstart\napp\n"},
+		{"postgres://evesynapse:x@db.example.com:5432/evesynapse", "app\n"},
+	} {
+		dir := filepath.Join(t.TempDir(), "Eve's $HOME & more")
+		bin := filepath.Join(dir, "postgres", "pgsql", "bin")
+		for path, body := range map[string]string{
+			filepath.Join(bin, "initdb"):                         "",
+			filepath.Join(dir, "postgres", "data", "PG_VERSION"): "18\n",
+			filepath.Join(dir, ".env"):                           "DATABASE_URL=" + tc.databaseURL + "\n",
+			filepath.Join(bin, "pg_ctl"):                         "#!/bin/sh\nfor a; do last=$a; done\necho \"$last\" >> ran\n[ \"$last\" = start ]\n",
+			filepath.Join(dir, "evesynapse"):                     "#!/bin/sh\necho app >> ran\n",
+		} {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script, err := writeStartScript(&answers{installDir: dir}, filepath.Join(dir, "evesynapse"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(script).CombinedOutput(); err != nil {
+			t.Fatalf("the script failed: %v (%s)", err, out)
+		}
+		ran, err := os.ReadFile(filepath.Join(dir, "ran"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(ran) != tc.want {
+			t.Errorf("with %s the script ran %q, want %q", tc.databaseURL, ran, tc.want)
+		}
 	}
 }

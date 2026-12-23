@@ -24,10 +24,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -413,6 +415,38 @@ func runPG(binDir, tool string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// startServer starts the server with pg_ctl. The server inherits
+// the handles pg_ctl was given and keeps them open for as long
+// as it runs, so reading pg_ctl's output through a pipe, the way
+// runPG does, never reaches the end on Windows. The output goes
+// to a file instead, and the ends of that file and of the
+// server's log are the error text when the start fails.
+func startServer(binDir, dataDir, logDir string) error {
+	outPath := filepath.Join(logDir, "pg_ctl.log")
+	logPath := filepath.Join(logDir, "postgres.log")
+	// Appended to, not emptied: a server from an earlier try may
+	// still hold the file open.
+	out, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	cmd := exec.Command(pgBin(binDir, "pg_ctl"), "-D", dataDir, "-l", logPath, "start")
+	cmd.Stdout = out
+	cmd.Stderr = out
+	detach(cmd)
+	if err := cmd.Run(); err != nil {
+		var said []string
+		for _, p := range []string{outPath, logPath} {
+			if data, readErr := os.ReadFile(p); readErr == nil && len(data) > 0 {
+				said = append(said, strings.TrimSpace(lastLines(string(data), 5)))
+			}
+		}
+		return fmt.Errorf("%v (%s)", err, strings.Join(said, "\n"))
+	}
+	return nil
+}
+
 // randomPassword returns 24 random hex characters, the way
 // setup.sh generates the role password.
 func randomPassword() (string, error) {
@@ -455,9 +489,12 @@ func ensurePostgres(ctx context.Context, a *answers, line func(string)) (string,
 	// started, and on most packaged installs; a PostgreSQL the
 	// operator installed another way may use their own login
 	// as the superuser instead, so that is the fallback.
+	// Windows names the login in USERNAME, not USER.
 	superusers := []string{"postgres"}
-	if u := os.Getenv("USER"); u != "" && u != "postgres" {
-		superusers = append(superusers, u)
+	for _, name := range []string{"USER", "USERNAME"} {
+		if u := os.Getenv(name); u != "" && !slices.Contains(superusers, u) {
+			superusers = append(superusers, u)
+		}
 	}
 	var lastErr error
 	for _, su := range superusers {
@@ -477,14 +514,18 @@ func ensurePostgres(ctx context.Context, a *answers, line func(string)) (string,
 // localhost), so no superuser password is needed; the role
 // password is set on the role itself.
 func createLocalDB(binDir, su, password string) (string, error) {
-	if _, err := runPG(binDir, "psql", "-h", "localhost", "-p", "5432", "-U", su, "-v", "ON_ERROR_STOP=1", "-q", "-c",
+	// -d postgres: psql otherwise opens a database named after su,
+	// and only the postgres superuser has one.
+	if out, err := runPG(binDir, "psql", "-h", "localhost", "-p", "5432", "-U", su, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-c",
 		"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'evesynapse') THEN CREATE ROLE evesynapse LOGIN PASSWORD '"+password+"'; ELSE ALTER ROLE evesynapse PASSWORD '"+password+"'; END IF; END $$;"); err != nil {
-		return "", fmt.Errorf("could not create the evesynapse database role as %s: %v", su, err)
+		// PostgreSQL can quote the statement in its error, and
+		// this text is what people paste into bug reports.
+		return "", fmt.Errorf("could not create the evesynapse database role as %s: %v (%s)", su, err, strings.ReplaceAll(out, password, "***"))
 	}
-	out, err := runPG(binDir, "psql", "-h", "localhost", "-p", "5432", "-U", su, "-tAc", "SELECT 1 FROM pg_database WHERE datname = 'evesynapse'")
+	out, err := runPG(binDir, "psql", "-h", "localhost", "-p", "5432", "-U", su, "-d", "postgres", "-tAc", "SELECT 1 FROM pg_database WHERE datname = 'evesynapse'")
 	if err != nil || !strings.Contains(out, "1") {
-		if _, err := runPG(binDir, "createdb", "-h", "localhost", "-p", "5432", "-U", su, "-O", "evesynapse", "evesynapse"); err != nil {
-			return "", fmt.Errorf("could not create the evesynapse database: %v", err)
+		if out, err := runPG(binDir, "createdb", "-h", "localhost", "-p", "5432", "-U", su, "-O", "evesynapse", "evesynapse"); err != nil {
+			return "", fmt.Errorf("could not create the evesynapse database: %v (%s)", err, out)
 		}
 	}
 	return "postgres://evesynapse:" + password + "@localhost:5432/evesynapse?sslmode=disable", nil
@@ -539,7 +580,9 @@ func startPostgres(binDir, installDir string, line func(string)) error {
 	dataDir := filepath.Join(postgresHome(installDir), "data")
 	if _, err := os.Stat(filepath.Join(dataDir, "PG_VERSION")); err != nil {
 		line("Setting up the local PostgreSQL data directory...")
-		if out, err := runPG(binDir, "initdb", "-D", dataDir, "-E", "UTF8", "--auth=trust"); err != nil {
+		// Without -U the superuser is named after the login that
+		// runs the installer, and there is no "postgres".
+		if out, err := runPG(binDir, "initdb", "-D", dataDir, "-U", "postgres", "-E", "UTF8", "--auth=trust"); err != nil {
 			return fmt.Errorf("initdb failed: %v (%s)", err, out)
 		}
 	}
@@ -547,8 +590,8 @@ func startPostgres(binDir, installDir string, line func(string)) error {
 		return nil
 	}
 	line("Starting PostgreSQL...")
-	if out, err := runPG(binDir, "pg_ctl", "-D", dataDir, "-l", filepath.Join(postgresHome(installDir), "postgres.log"), "start"); err != nil {
-		return fmt.Errorf("PostgreSQL did not start: %v (%s)", err, out)
+	if err := startServer(binDir, dataDir, postgresHome(installDir)); err != nil {
+		return fmt.Errorf("PostgreSQL did not start: %v", err)
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
@@ -566,15 +609,15 @@ func startPostgres(binDir, installDir string, line func(string)) error {
 // ---------------------------------------------------------------------------
 
 // launchdPlist is the launchd job that runs EveSynapse at
-// login on macOS: the binary, in the install directory, kept
-// running, logging beside the binary.
-func launchdPlist(binPath, installDir string) string {
+// login on macOS: the start script, in the install directory,
+// kept running, logging beside the script.
+func launchdPlist(script, installDir string) string {
 	var b strings.Builder
 	b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
 	b.WriteString("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n")
 	b.WriteString("<plist version=\"1.0\">\n<dict>\n")
 	b.WriteString("\t<key>Label</key><string>app.evesynapse</string>\n")
-	b.WriteString("\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>" + xmlEscape(binPath) + "</string>\n\t</array>\n")
+	b.WriteString("\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>" + xmlEscape(script) + "</string>\n\t</array>\n")
 	b.WriteString("\t<key>WorkingDirectory</key><string>" + xmlEscape(installDir) + "</string>\n")
 	b.WriteString("\t<key>RunAtLoad</key><true/>\n")
 	b.WriteString("\t<key>KeepAlive</key><true/>\n")
@@ -590,65 +633,254 @@ func xmlEscape(s string) string {
 	return r.Replace(s)
 }
 
-// startLocalApp starts EveSynapse on macOS or Windows and sets
-// it up to start at login, so the install ends with the site
-// answering. When the login setup does not work, the app is
-// still started now and the warning says how to run it by
-// hand: the install never ends with the app not running and
-// nothing said about it.
+// startLocalApp starts EveSynapse on macOS or Windows through its
+// start script, so the install ends with the site answering. With
+// autostart on, the login item runs the same script. When that
+// can't be set up, the app is still started now and the warning
+// says how to run it by hand: the install never ends with the app
+// not running and nothing said about it.
 func startLocalApp(ctx context.Context, a *answers, binPath string, line func(string)) error {
-	switch runtime.GOOS {
-	case "darwin":
-		agents, err := os.UserHomeDir()
-		if err != nil {
-			return startNow(ctx, a, binPath, line, "could not find the home directory for the login item")
-		}
-		plistDir := filepath.Join(agents, "Library", "LaunchAgents")
-		plistPath := filepath.Join(plistDir, "app.evesynapse.plist")
-		if err := os.MkdirAll(plistDir, 0o755); err != nil {
-			return startNow(ctx, a, binPath, line, "could not create the login item folder")
-		}
-		if err := os.WriteFile(plistPath, []byte(launchdPlist(binPath, a.installDir)), 0o644); err != nil {
-			return startNow(ctx, a, binPath, line, "could not write the login item")
-		}
-		if out, err := runCmd("launchctl", "load", plistPath); err != nil {
-			return startNow(ctx, a, binPath, line, "the login item did not load ("+strings.TrimSpace(out)+")")
-		}
-		line("EveSynapse starts at login (launchd).")
-		return nil
-	case "windows":
-		task := "EveSynapse"
-		quoted := "\"" + binPath + "\""
-		if out, err := runCmd("schtasks", "/create", "/tn", task, "/tr", quoted, "/sc", "onlogon", "/rl", "limited", "/f"); err != nil {
-			return startNow(ctx, a, binPath, line, "the logon task did not create ("+strings.TrimSpace(out)+")")
-		}
-		if out, err := runCmd("schtasks", "/run", "/tn", task); err != nil {
-			return startNow(ctx, a, binPath, line, "the logon task did not start ("+strings.TrimSpace(out)+")")
-		}
-		line("EveSynapse starts at logon (scheduled task).")
-		return nil
+	script, err := writeStartScript(a, binPath)
+	if err != nil {
+		return fmt.Errorf("could not write the start script: %v", err)
 	}
-	return fmt.Errorf("starting the app here is not supported on %s", runtime.GOOS)
+	a.startScript = script
+	warn := func(s string) {
+		a.startWarning = strings.TrimSpace(a.startWarning + " " + s)
+		line(s)
+	}
+	started := false
+	if a.autostart {
+		if started, err = addLoginItem(script); err != nil {
+			a.autostart = false
+			warn("EveSynapse is not set to start at login: " + err.Error() + ".")
+		} else {
+			line("EveSynapse starts at login.")
+		}
+	} else if err := removeLoginItem(); err != nil {
+		warn("EveSynapse still starts at login: " + err.Error() + ".")
+	}
+	if !started {
+		if err := startNow(script); err != nil {
+			return err
+		}
+	}
+	if err := waitHealthy(ctx, a.siteURL()+"/healthz", healthWait); err != nil {
+		warn(err.Error() + " See: " + filepath.Join(a.installDir, "evesynapse.log"))
+	}
+	return nil
 }
 
-// startNow starts the app in the background right now, detached
-// from the installer, and records how to run it by hand as the
-// warning for the done screen. The app reads the .env beside
-// the binary (or in its working directory), so it starts in
-// the install directory.
-func startNow(ctx context.Context, a *answers, binPath string, line func(string), why string) error {
-	cmd := exec.CommandContext(ctx, binPath)
-	cmd.Dir = a.installDir
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("EveSynapse did not start: %v (%s)", err, why)
+// startScriptName is the start script's file name. macOS runs a
+// .command file on a double click, and opens a .sh in an editor.
+func startScriptName() string {
+	if runtime.GOOS == "windows" {
+		return "start-evesynapse.cmd"
 	}
-	// Detach: the installer's exit must not take the app with it.
-	go func() { _ = cmd.Wait() }()
-	a.startWarning = "EveSynapse was started just now, but it is not set to start at login (" + why + "). Run it by hand with: " + binPath
-	line("EveSynapse started. " + a.startWarning)
+	return "start-evesynapse.command"
+}
+
+// writeStartScript writes the script that starts EveSynapse, and
+// before it the PostgreSQL under the install directory when the
+// app's database is that one. Nothing else starts that server
+// again after a restart. What the app prints goes to a log beside
+// it.
+func writeStartScript(a *answers, binPath string) (string, error) {
+	home := postgresHome(a.installDir)
+	startPG := false
+	if _, err := os.Stat(filepath.Join(home, "data", "PG_VERSION")); err == nil {
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(binPath), ".env"))
+		if err != nil {
+			return "", err
+		}
+		startPG = isLocalDatabase(parseEnv(string(data))["DATABASE_URL"])
+	}
+	// Paths are written relative to the script, so a folder name
+	// in any alphabet stays out of it.
+	quote := quoteSh
+	if runtime.GOOS == "windows" {
+		quote = quoteCmd
+	}
+	path := func(p string) string {
+		if r, err := filepath.Rel(a.installDir, p); err == nil {
+			p = r
+			if runtime.GOOS != "windows" {
+				p = "./" + r
+			}
+		}
+		return quote(p)
+	}
+	pgCtl := ""
+	if startPG {
+		binDir, err := findPostgresBin(home)
+		if err != nil {
+			return "", err
+		}
+		pgCtl = path(pgBin(binDir, "pg_ctl")) + " -D " + path(filepath.Join(home, "data"))
+	}
+	pgLog := path(filepath.Join(home, "postgres.log"))
+
+	var lines []string
+	eol := "\n"
+	if runtime.GOOS == "windows" {
+		eol = "\r\n"
+		lines = append(lines,
+			"@echo off",
+			"rem Starts EveSynapse, and its PostgreSQL when the installer set one up.",
+			"title EveSynapse",
+			`cd /d "%~dp0"`)
+		if startPG {
+			lines = append(lines, pgCtl+" status >nul 2>&1 || "+pgCtl+" -l "+pgLog+" start")
+		}
+		lines = append(lines,
+			"echo EveSynapse is at "+a.siteURL()+".",
+			"echo Close this window to stop it.",
+			path(binPath)+" > evesynapse.log 2>&1")
+	} else {
+		lines = append(lines,
+			"#!/bin/sh",
+			"# Starts EveSynapse, and its PostgreSQL when the installer set one up.",
+			`cd "$(dirname "$0")" || exit 1`,
+			"# In a terminal the app prints there, and to its log otherwise.",
+			"[ -t 1 ] || exec > evesynapse.log 2>&1")
+		if startPG {
+			lines = append(lines, pgCtl+" status >/dev/null 2>&1 || "+pgCtl+" -l "+pgLog+" start")
+		}
+		lines = append(lines, "exec "+path(binPath))
+	}
+	script := filepath.Join(a.installDir, startScriptName())
+	if err := os.WriteFile(script, []byte(strings.Join(lines, eol)+eol), 0o755); err != nil {
+		return "", err
+	}
+	return script, nil
+}
+
+// quoteCmd quotes a path for a Windows batch file, where a percent
+// sign starts a variable even inside quotes.
+func quoteCmd(p string) string { return `"` + strings.ReplaceAll(p, "%", "%%") + `"` }
+
+// quoteSh quotes a path for a shell script.
+func quoteSh(p string) string { return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'" }
+
+// isLocalDatabase reports whether a connection string points at
+// this machine's PostgreSQL on its usual port.
+func isLocalDatabase(databaseURL string) bool {
+	u, err := url.Parse(databaseURL)
+	if err != nil {
+		return false
+	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1":
+		return u.Port() == "" || u.Port() == "5432"
+	}
+	return false
+}
+
+// runKey lists what Windows starts when this account signs in. A
+// scheduled task is no replacement: making one needs admin rights,
+// and by default it doesn't start on battery and is stopped when
+// the power cord is pulled and after three days.
+const runKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+
+// loginItem is the name of the entry under runKey, and of the
+// scheduled task that installer 1.0.4 and earlier made instead.
+const loginItem = "EveSynapse"
+
+// removeLoginTask takes away the scheduled task of an earlier
+// installer.
+func removeLoginTask() error {
+	if _, err := runCmd("schtasks", "/query", "/tn", loginItem); err != nil {
+		return nil // there is none
+	}
+	if out, err := runCmd("schtasks", "/delete", "/tn", loginItem, "/f"); err != nil {
+		return fmt.Errorf("the EveSynapse task in Task Scheduler could not be removed (%s)", out)
+	}
 	return nil
+}
+
+// launchAgentPath is the macOS login item's file.
+func launchAgentPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, "Library", "LaunchAgents", "app.evesynapse.plist"), nil
+}
+
+// addLoginItem makes script run at every login. launchd also runs
+// it at once, and started says so.
+func addLoginItem(script string) (started bool, err error) {
+	switch runtime.GOOS {
+	case "darwin":
+		plist, err := launchAgentPath()
+		if err != nil {
+			return false, err
+		}
+		if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
+			return false, err
+		}
+		// An earlier install's job has to go before this one loads.
+		_, _ = runCmd("launchctl", "unload", plist)
+		if err := os.WriteFile(plist, []byte(launchdPlist(script, filepath.Dir(script))), 0o644); err != nil {
+			return false, err
+		}
+		if out, err := runCmd("launchctl", "load", plist); err != nil {
+			return false, fmt.Errorf("the login item did not load (%s)", out)
+		}
+		return true, nil
+	case "windows":
+		// A task that can't be removed only starts a second copy,
+		// which ends when it finds the address taken.
+		_ = removeLoginTask()
+		if out, err := runCmd("reg", "add", runKey, "/v", loginItem, "/t", "REG_SZ", "/d", startCommand(script), "/f"); err != nil {
+			return false, fmt.Errorf("Windows did not accept the startup entry (%s)", out)
+		}
+		return false, nil
+	}
+	return false, fmt.Errorf("starting at login is not supported on %s", runtime.GOOS)
+}
+
+// removeLoginItem takes away the login item an earlier install
+// made, if there is one.
+func removeLoginItem() error {
+	switch runtime.GOOS {
+	case "darwin":
+		plist, err := launchAgentPath()
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(plist); err != nil {
+			return nil // there is none
+		}
+		_, _ = runCmd("launchctl", "unload", plist)
+		return os.Remove(plist)
+	case "windows":
+		if _, err := runCmd("reg", "query", runKey, "/v", loginItem); err == nil {
+			if out, err := runCmd("reg", "delete", runKey, "/v", loginItem, "/f"); err != nil {
+				return fmt.Errorf("the startup entry could not be removed (%s)", out)
+			}
+		}
+		return removeLoginTask()
+	}
+	return nil
+}
+
+// startCommand is the Windows command line that runs script in a
+// minimized window of its own, named EveSynapse. The folder and the
+// script are given apart, so no quotes have to go inside quotes.
+func startCommand(script string) string {
+	return `cmd.exe /c start "EveSynapse" /min /d "` + filepath.Dir(script) + `" cmd /c ` + filepath.Base(script)
+}
+
+// startNow runs the start script in the background, apart from the
+// installer and its window, so neither takes the app with it.
+func startNow(script string) error {
+	cmd := startScriptCmd(script)
+	cmd.Dir = filepath.Dir(script)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("EveSynapse did not start: %v", err)
+	}
+	return cmd.Process.Release()
 }
 
 // checkFetchNetwork reports whether the installer can reach

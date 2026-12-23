@@ -153,6 +153,12 @@ func runInstallLinux(ctx context.Context, a *answers, steps []installStep, step 
 	// journal. Without systemd there is nothing to start: the
 	// operator starts the service by hand.
 	if hasSystemd() {
+		// setup.sh enables the service.
+		if !a.autostart {
+			if out, err := runCmd("systemctl", "disable", "evesynapse"); err != nil {
+				log("Warning: EveSynapse still starts with this computer (" + out + ").")
+			}
+		}
 		// A restart also applies a new build and new settings to a
 		// service that was already running.
 		if out, err := runCmd("systemctl", "restart", "evesynapse"); err != nil {
@@ -169,6 +175,14 @@ func runInstallLinux(ctx context.Context, a *answers, steps []installStep, step 
 	done = 6
 	step(done)
 	return nil
+}
+
+// startNote says how EveSynapse starts on macOS and Windows.
+func (a *answers) startNote() string {
+	if a.autostart {
+		return "EveSynapse starts at login. To start it by hand, open: " + a.startScript
+	}
+	return "To start EveSynapse, open: " + a.startScript
 }
 
 // healthWait is how long a first start may take to answer.

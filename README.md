@@ -31,8 +31,8 @@ before installing) and `--source=build|download`. Every prompt
 is settable by environment variable (`EVESYNAPSE_SOURCE`,
 `EVESYNAPSE_SOURCE_DIR`, `EVESYNAPSE_DATABASE_URL`,
 `EVESYNAPSE_EVE_CLIENT_ID`, `EVESYNAPSE_EVE_CLIENT_SECRET`,
-`EVESYNAPSE_ESI_CONTACT`), so a scripted install works with
-no prompts. When stdout is not a terminal, the prompts are
+`EVESYNAPSE_ESI_CONTACT`, `EVESYNAPSE_AUTOSTART=on|off`), so a
+scripted install works with no prompts. When stdout is not a terminal, the prompts are
 plain questions on stdin/stdout instead of the full-screen
 interface.
 
@@ -56,7 +56,14 @@ it fails partway and leaves you to finish it by hand.
   `.env`, starts the app and sets it to start at login
   (launchd).
 - **Windows** (amd64, arm64): the same, with the app set to
-  start at logon (scheduled task).
+  start at login (the account's startup apps, no admin rights
+  needed).
+
+Starting by itself is a question in the install, on by default.
+On macOS and Windows the installer writes a start script,
+`start-evesynapse.command` or `start-evesynapse.cmd`, that starts the
+PostgreSQL it set up and then the app. The login item runs that
+script; with the option off, run it yourself.
 
 The app listens on 127.0.0.1:8080. Your reverse proxy is yours
 to arrange: point Ferron, Caddy, nginx, or a Cloudflare Tunnel
@@ -72,7 +79,7 @@ that file.
 | Dependency | Version | Where it comes from |
 | --- | --- | --- |
 | Go | 1.27.4 | Official Go release from go.dev |
-| PostgreSQL | 16 | Package manager on Linux; EnterpriseDB binaries 16.10-1 on macOS and Windows |
+| PostgreSQL | 18 | Package manager on Linux; EnterpriseDB binaries 18.7-1 on macOS and Windows |
 
 The macOS PostgreSQL zip is a universal build (Intel and
 Apple Silicon). The Windows zip is an x64 build and runs under
@@ -105,8 +112,10 @@ The installer is versioned on its own; it does not track the
 app version. Tag a release (`v1.0.0`, `v1.0.1`, ...) and the
 release workflow builds the six installer binaries and
 publishes them to the Forgejo release, then the GitHub release.
+It publishes only when the checks pass: the tests, and a real
+install on Windows and macOS (`.github/workflows/checks.yml`).
 The GitHub workflow is the primary builder; the Forgejo
-workflow is the fallback. A release needs a `FORGEJO_TOKEN`
+workflow is the fallback, started by hand. A release needs a `FORGEJO_TOKEN`
 repository secret (a Forgejo token with repository write scope
 for `EveSynapse/evesynapse-installer`).
 

@@ -36,6 +36,7 @@ const (
 	stageClientSecret
 	stageCallback
 	stageContact
+	stageAutostart
 	stageReview
 	stageEdit
 	stageInstall
@@ -89,6 +90,7 @@ type model struct {
 	totalSteps int
 	failedAt   string
 	failOut    string
+	failErr    error
 	installCh  chan tea.Msg
 	quitting   bool
 	// returnToReview is set when a prompt was entered from the
@@ -178,6 +180,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.stage = stageFailed
 			m.failOut = msg.output
+			m.failErr = msg.err
 			if m.step < m.totalSteps {
 				m.failedAt = installStepsFor(m.a)[m.step].name
 			} else {
@@ -254,6 +257,8 @@ func (m *model) needsStage(s stage) bool {
 		return !a.given["callback"] && a.existingEnv["EVE_CALLBACK_URL"] == ""
 	case stageContact:
 		return !a.given["contact"] && a.existingEnv["ESI_CONTACT"] == ""
+	case stageAutostart:
+		return !a.given["autostart"]
 	}
 	return true
 }
@@ -263,6 +268,7 @@ func (m *model) needsStage(s stage) bool {
 var stageOrder = []stage{
 	stageSource, stageSourceDir, stageDownload, stageDB, stageDBURL,
 	stageClientID, stageClientSecret, stageCallback, stageContact,
+	stageAutostart,
 }
 
 // advanceFrom moves to the next stage after s that has anything
@@ -341,6 +347,11 @@ func (m *model) enterStage(s stage) tea.Cmd {
 		m.startPrompt(s, "https://your-host/auth/callback", v, false)
 	case stageContact:
 		m.startPrompt(s, "Contact email", a.contact, false)
+	case stageAutostart:
+		m.choice = 0
+		if !a.autostart {
+			m.choice = 1
+		}
 	}
 	return nil
 }
@@ -429,6 +440,18 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.a.databaseURL = ""
 			}
 			return m, m.advanceFrom(stageDB)
+		}
+		return m, nil
+
+	case stageAutostart:
+		switch msg.String() {
+		case "up", "k":
+			m.choice = 0
+		case "down", "j":
+			m.choice = 1
+		case "enter":
+			m.a.autostart = m.choice == 0
+			return m, m.advanceFrom(stageAutostart)
 		}
 		return m, nil
 
@@ -756,6 +779,9 @@ func (m model) stageBody(h int) string {
 			"CCP uses it to reach you about your application. Leave it blank to skip it.",
 		}, m.input.View(), promptHint)
 
+	case stageAutostart:
+		return m.promptBody(autostartQuestion, nil, m.choiceBlock(autostartOptions()), choiceHint)
+
 	case stageEdit:
 		s, _ := settingFor(m.editKey)
 		help := []string{s.Help}
@@ -796,8 +822,14 @@ func (m model) stageBody(h int) string {
 
 	case stageFailed:
 		b.WriteString(errStyle.Render("The install stopped at: "+m.failedAt) + "\n\n")
+		used := 0
+		if m.failErr != nil {
+			why := lipgloss.NewStyle().Width(m.bodyWidth()).Render(m.failErr.Error())
+			b.WriteString(why + "\n\n")
+			used = lipgloss.Height(why) + 1
+		}
 		b.WriteString("What the installer said:\n")
-		b.WriteString(lastLines(m.failOut, max(4, min(30, h-10))))
+		b.WriteString(lastLines(m.failOut, max(4, min(30, h-10-used))))
 		b.WriteString("\n" + mutedStyle.Render("Press Enter to finish."))
 		return b.String()
 	}
@@ -819,12 +851,11 @@ func (m *model) doneNotes() string {
 		b.WriteString("  Settings: /opt/evesynapse/.env\n")
 		b.WriteString("  Check the service: sudo systemctl status evesynapse\n")
 	} else {
-		b.WriteString("  The binary is at " + filepath.Join(a.installDir, exeName()) + "\n")
 		b.WriteString("  Settings: " + filepath.Join(a.installDir, ".env") + "\n")
 		if a.dbLocal {
 			b.WriteString("  PostgreSQL is at " + filepath.Join(a.installDir, "postgres") + "\n")
 		}
-		b.WriteString("  EveSynapse is set to start at login; run it by hand with: " + filepath.Join(a.installDir, exeName()) + "\n")
+		b.WriteString("  " + a.startNote() + "\n")
 	}
 	b.WriteString("  Your reverse proxy is yours to arrange: point Ferron, Caddy,\n")
 	b.WriteString("  nginx, or a Cloudflare Tunnel at " + strings.TrimPrefix(a.siteURL(), "http://") + " to reach it\n")
@@ -868,6 +899,9 @@ func runTUI(a *answers, dryRun bool) {
 			plainDoneNotes(a)
 		case stageFailed:
 			fmt.Fprintln(os.Stderr, "The install stopped at: "+m.failedAt)
+			if m.failErr != nil {
+				fmt.Fprintln(os.Stderr, m.failErr)
+			}
 			fmt.Fprint(os.Stderr, lastLines(m.failOut, 30))
 			os.Exit(1)
 		}

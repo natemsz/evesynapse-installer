@@ -1,0 +1,2 @@
+# Windows checkouts would otherwise turn these into CRLF, which bash cannot run.
+*.sh text eol=lf
