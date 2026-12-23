@@ -41,6 +41,7 @@ const (
 	stageCallback
 	stageContact
 	stageAutostart
+	stageInstallDir // only from the review
 	stageReview
 	stageEdit
 	stageInstall
@@ -229,7 +230,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // isPromptStage reports whether the current stage takes text input.
 func (m *model) isPromptStage() bool {
 	switch m.stage {
-	case stageSourceDir, stageDBURL, stageClientID, stageClientSecret, stageCallback, stageContact:
+	case stageSourceDir, stageDBURL, stageClientID, stageClientSecret, stageCallback, stageContact, stageInstallDir:
 		return true
 	}
 	return false
@@ -338,6 +339,8 @@ func (m *model) enterStage(s stage) tea.Cmd {
 			a.orgSourceDir = orgDetected
 		}
 		m.startPrompt(s, "Folder holding the EveSynapse checkout", prefill, false)
+	case stageInstallDir:
+		m.startPrompt(s, "Folder to install EveSynapse in", a.installDir, false)
 	case stageDownload:
 		m.dlAttempts = nil
 		m.dlPct = 0
@@ -465,6 +468,19 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if msg.String() == "esc" {
 			return m, m.advanceFrom(stageSource - 1)
+		}
+		return m, nil
+
+	case stageInstallDir:
+		switch msg.String() {
+		case "enter":
+			if err := m.a.setInstallDir(m.input.Value()); err != nil {
+				m.errMsg = err.Error()
+				return m, nil
+			}
+			return m, m.enterReview()
+		case "esc":
+			return m, m.enterReview()
 		}
 		return m, nil
 
@@ -801,6 +817,9 @@ func (m model) stageBody(h int) string {
 			help = "Found one at " + d + ". Change it below if that is not the right one."
 		}
 		return m.promptBody("Where is the EveSynapse checkout?", []string{help}, m.input.View(), promptHint)
+
+	case stageInstallDir:
+		return m.promptBody("Where should EveSynapse be installed?", []string{"Its settings and database go in the same folder."}, m.input.View(), promptHint)
 
 	case stageDownload:
 		if m.dlErr != nil {

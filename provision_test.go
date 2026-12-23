@@ -5,6 +5,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 func TestGoVersionAtLeast(t *testing.T) {
@@ -405,5 +407,47 @@ func TestStartScript(t *testing.T) {
 		if string(ran) != tc.want {
 			t.Errorf("with %s the script ran %q, want %q", tc.databaseURL, ran, tc.want)
 		}
+	}
+}
+
+// TestStartMenuEntry: the shortcut's file is made where Windows looks
+// for it, also under a name outside the system's own alphabet, and
+// taken away again.
+func TestStartMenuEntry(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("shortcuts are only for Windows")
+	}
+	dir := filepath.Join(t.TempDir(), "Капсулёр 舰长 & 100% co")
+	t.Setenv("APPDATA", dir)
+	script := filepath.Join(dir, startScriptName())
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := addStartMenuEntry(script); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := startMenuEntry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wide []byte
+	for _, u := range utf16.Encode([]rune("Капсулёр 舰长")) {
+		wide = append(wide, byte(u), byte(u>>8))
+	}
+	if !bytes.Contains(data, wide) {
+		t.Error("the shortcut lost the folder's name")
+	}
+	if err := removeStartMenuEntry(); err != nil {
+		t.Fatal(err)
+	}
+	if isFile(entry) {
+		t.Error("the shortcut is still there")
 	}
 }

@@ -74,3 +74,37 @@ func TestAutostartCanBeTurnedOff(t *testing.T) {
 		t.Errorf("the review does not list the choice:\n%s", screen)
 	}
 }
+
+// TestInstallFolderCanBeChanged: Enter on its line in the review asks
+// for a folder, and a refused one stays on the screen.
+func TestInstallFolderCanBeChanged(t *testing.T) {
+	onStandInMac(t)
+	a := &answers{autostart: true, given: map[string]bool{}, installDir: "/before"}
+	m := newModel(a, true)
+	m.width, m.height = 100, 60
+	m.enterReview()
+	for i, row := range m.reviewItems() {
+		if row.edit == "folder" {
+			m.cursor = i
+		}
+	}
+	var next tea.Model = m
+	next, _ = next.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := next.(model).stage; got != stageInstallDir {
+		t.Fatalf("Enter opened stage %d", got)
+	}
+	answer := func(dir string) {
+		in := next.(model)
+		in.input.SetValue(dir)
+		next, _ = in.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	answer("not a full path")
+	if got := next.(model); got.stage != stageInstallDir || !strings.Contains(stripANSI(got.View()), "full path") {
+		t.Errorf("a refused folder left the question for stage %d", got.stage)
+	}
+	dir := t.TempDir()
+	answer(dir)
+	if got := next.(model); got.stage != stageReview || a.installDir != dir {
+		t.Errorf("the folder is %s at stage %d, want %s on the review", a.installDir, got.stage, dir)
+	}
+}

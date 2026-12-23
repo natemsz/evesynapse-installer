@@ -5,6 +5,7 @@
 # every default taken, and expects the site to answer:
 #   - after a new install
 #   - from the login item alone, as after a restart
+#   - on Windows, from the Start menu alone
 #   - after a repair of an install with files lost and renamed
 #   - after another install over the running one, with starting by
 #     itself turned off
@@ -23,13 +24,24 @@ unit=/etc/systemd/system/evesynapse.service
 exe=""
 if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
 from=""
-if [ "$RUNNER_OS" = Linux ]; then
-  dir=/opt/evesynapse
-  from="$RUNNER_TEMP"
-else
-  dir="$RUNNER_TEMP/EveSynapse & 100% check" # people name folders like this
-  mkdir -p "$dir"
-fi
+case "$RUNNER_OS" in
+  Linux)
+    dir=/opt/evesynapse
+    from="$RUNNER_TEMP" ;;
+  Windows)
+    # An account can have a name like this one. The installer is run
+    # where a browser saves it, and installs somewhere else.
+    local_data="$RUNNER_TEMP/Tom & Jo 100% check"
+    dir="$local_data/Programs/EveSynapse"
+    from="$RUNNER_TEMP/Downloads"
+    mkdir -p "$local_data" "$from"
+    LOCALAPPDATA="$(cygpath -w "$local_data")"
+    export LOCALAPPDATA
+    shortcut="$APPDATA/Microsoft/Windows/Start Menu/Programs/EveSynapse.lnk" ;;
+  macOS)
+    dir="$RUNNER_TEMP/EveSynapse & 100% check" # people name folders like this
+    mkdir -p "$dir" ;;
+esac
 
 # The runner image sets these for its own PostgreSQL, and Git Bash
 # may set USER, which Windows itself does not.
@@ -124,7 +136,7 @@ damage() {
       chmod 700 "$dir" ;;
     Windows)
       reg delete "$run_key" //v EveSynapse //f > /dev/null
-      rm "$dir/postgres/pgsql/bin/psql.exe"
+      rm "$dir/postgres/pgsql/bin/psql.exe" "$shortcut"
       MSYS_NO_PATHCONV=1 icacls "$(cygpath -w "$dir/.env.txt")" /inheritance:r > /dev/null
       MSYS_NO_PATHCONV=1 attrib +R "$(cygpath -w "$dir/start-evesynapse.cmd")" ;;
     macOS)
@@ -144,6 +156,13 @@ echo "=== The login item, with everything stopped"
 start_from_login_item
 wait_for_site
 
+if [ "$RUNNER_OS" = Windows ]; then
+  echo "=== The Start menu, with everything stopped"
+  stop_all
+  MSYS_NO_PATHCONV=1 powershell -NoProfile -Command 'Invoke-Item -LiteralPath (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\EveSynapse.lnk")'
+  wait_for_site
+fi
+
 echo "=== A repair"
 key="$(token_key)"
 damage
@@ -152,6 +171,9 @@ wait_for_site
 [ "$(token_key)" = "$key" ] || fail "The repair lost the token key."
 grep -q '^EVE_CALLBACK_URL=' "$dir/.env" || fail "The misspelled setting is still misspelled."
 has_login_item || fail "The repair did not bring the login item back."
+if [ "$RUNNER_OS" = Windows ]; then
+  [ -f "$shortcut" ] || fail "The repair did not bring the Start menu entry back."
+fi
 
 echo "=== Another install over the running one, not starting by itself"
 EVESYNAPSE_AUTOSTART=off run_installer
@@ -178,6 +200,10 @@ from="$other" run_installer --uninstall --delete-data
 if site_answers; then fail "The site still answers."; fi
 if has_login_item; then fail "The login item is still there."; fi
 [ "$(ls -A "$dir")" = "my notes.txt" ] || fail "More is left than the person's own file."
+if [ "$RUNNER_OS" = Windows ]; then
+  [ ! -e "$shortcut" ] || fail "The Start menu entry is still there."
+  [ -z "$(ls -A "$from")" ] || fail "The installer left files where it was run."
+fi
 if [ "$RUNNER_OS" = Linux ]; then
   if id evesynapse > /dev/null 2>&1; then fail "The evesynapse account is still there."; fi
   if [ -e "$unit" ]; then fail "The service is still there."; fi

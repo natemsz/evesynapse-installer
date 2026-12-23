@@ -31,7 +31,8 @@ before installing) and `--source=build|download`. Every prompt
 is settable by environment variable (`EVESYNAPSE_SOURCE`,
 `EVESYNAPSE_SOURCE_DIR`, `EVESYNAPSE_DATABASE_URL`,
 `EVESYNAPSE_EVE_CLIENT_ID`, `EVESYNAPSE_EVE_CLIENT_SECRET`,
-`EVESYNAPSE_ESI_CONTACT`, `EVESYNAPSE_AUTOSTART=on|off`), so a
+`EVESYNAPSE_ESI_CONTACT`, `EVESYNAPSE_AUTOSTART=on|off`,
+`EVESYNAPSE_INSTALL_DIR` on macOS and Windows), so a
 scripted install works with no prompts. When stdout is not a terminal, the prompts are
 plain questions on stdin/stdout instead of the full-screen
 interface.
@@ -56,8 +57,14 @@ it fails partway and leaves you to finish it by hand.
   `.env`, starts the app and sets it to start at login
   (launchd).
 - **Windows** (amd64, arm64): the same, with the app set to
-  start at login (the account's startup apps, no admin rights
-  needed).
+  start at login (the account's startup apps). It installs into
+  `%LOCALAPPDATA%\Programs\EveSynapse`, the folder for programs
+  one account installs, and needs no admin rights. EveSynapse in
+  the Start menu starts it and opens it in the browser.
+
+On macOS the install folder is the one the installer is run in. On
+both, the review screen can change the folder of a new install. An
+EveSynapse that is installed already stays where it is.
 
 Starting by itself is a question in the install, on by default.
 On macOS and Windows the installer writes a start script,
@@ -73,8 +80,9 @@ remembers the install folder, so it can be run from anywhere.
 
 A repair (`--repair`) keeps your settings and data. It puts back:
 
-- the program, the start script, the service or login item, and
-  the PostgreSQL files the installer downloaded
+- the program, the start script, the service or login item, the
+  Start menu entry, and the PostgreSQL files the installer
+  downloaded
 - a settings file renamed to `.env.txt` or saved in the wrong
   encoding, and settings with a misspelled name. The file as it
   was is kept beside it, named `.env.before-repair-` and the time
