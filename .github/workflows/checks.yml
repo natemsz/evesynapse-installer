@@ -1,0 +1,109 @@
+# The installer's checks, on GitHub's own machines: the tests, and
+# a real install on Windows and macOS. The Linux install is
+# setup.sh and has no check here yet.
+#
+# Each job reports its result to Forgejo as a commit status, so the
+# verdict shows on the commit where the work is reviewed. That
+# needs the FORGEJO_TOKEN repository secret (repository write scope
+# for EveSynapse/evesynapse-installer); without it the checks still
+# run and only the report is missing. The release workflow calls
+# this one, and publishes nothing unless every job passes.
+
+name: checks
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+  workflow_call:
+    secrets:
+      FORGEJO_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Report the result to Forgejo
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          STATE: ${{ job.status == 'success' && 'success' || job.status == 'failure' && 'failure' || 'error' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          curl -fsS -o /dev/null -X POST \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"state\":\"$STATE\",\"context\":\"github/test\",\"description\":\"Tests on GitHub runners\",\"target_url\":\"$RUN_URL\"}" \
+            "https://forge.natems.dev/api/v1/repos/EveSynapse/evesynapse-installer/statuses/$GITHUB_SHA"
+
+  install:
+    if: github.server_url == 'https://github.com'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest }
+          - { name: windows-arm, os: windows-11-arm }
+          - { name: mac, os: macos-latest }
+          - { name: mac-intel, os: macos-15-intel }
+    name: install (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./...
+      - name: Build the installer
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 go build -o "dist/evesynapse-installer$(go env GOEXE)" .
+      - name: Install EveSynapse twice
+        run: .github/scripts/check-install.sh "$PWD/dist/evesynapse-installer$(go env GOEXE)"
+      - name: Report the result to Forgejo
+        if: always()
+        continue-on-error: true
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          STATE: ${{ job.status == 'success' && 'success' || job.status == 'failure' && 'failure' || 'error' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          curl -fsS -o /dev/null -X POST \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"state\":\"$STATE\",\"context\":\"github/install-${{ matrix.name }}\",\"description\":\"A real install on GitHub runners\",\"target_url\":\"$RUN_URL\"}" \
+            "https://forge.natems.dev/api/v1/repos/EveSynapse/evesynapse-installer/statuses/$GITHUB_SHA"

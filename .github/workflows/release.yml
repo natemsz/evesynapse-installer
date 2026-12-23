@@ -43,7 +43,15 @@ env:
   GOMODCACHE: ${{ github.workspace }}/.cache/gomod
 
 jobs:
+  # Nothing is published unless the tests and the real installs on
+  # Windows and macOS pass for this tag.
+  checks:
+    uses: ./.github/workflows/checks.yml
+    secrets:
+      FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+
   release:
+    needs: checks
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     env:

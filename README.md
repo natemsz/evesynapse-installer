@@ -72,7 +72,7 @@ that file.
 | Dependency | Version | Where it comes from |
 | --- | --- | --- |
 | Go | 1.27.4 | Official Go release from go.dev |
-| PostgreSQL | 16 | Package manager on Linux; EnterpriseDB binaries 16.10-1 on macOS and Windows |
+| PostgreSQL | 18 | Package manager on Linux; EnterpriseDB binaries 18.7-1 on macOS and Windows |
 
 The macOS PostgreSQL zip is a universal build (Intel and
 Apple Silicon). The Windows zip is an x64 build and runs under
@@ -105,8 +105,10 @@ The installer is versioned on its own; it does not track the
 app version. Tag a release (`v1.0.0`, `v1.0.1`, ...) and the
 release workflow builds the six installer binaries and
 publishes them to the Forgejo release, then the GitHub release.
+It publishes only when the checks pass: the tests, and a real
+install on Windows and macOS (`.github/workflows/checks.yml`).
 The GitHub workflow is the primary builder; the Forgejo
-workflow is the fallback. A release needs a `FORGEJO_TOKEN`
+workflow is the fallback, started by hand. A release needs a `FORGEJO_TOKEN`
 repository secret (a Forgejo token with repository write scope
 for `EveSynapse/evesynapse-installer`).
 
