@@ -31,6 +31,13 @@ on:
   push:
     tags:
       - "v*"
+  # By hand, on a tag: for when GitHub has no machine free for a check.
+  workflow_dispatch:
+    inputs:
+      skip_checks:
+        description: Publish without the tests and real installs on each system
+        type: boolean
+        default: false
 
 # One release at a time: two tag pushes in quick succession
 # must not both try to create the same release.
@@ -44,15 +51,19 @@ env:
 
 jobs:
   # Nothing is published unless the tests and the real installs on
-  # Windows and macOS pass for this tag.
+  # Windows and macOS pass for this tag, or someone starts the release
+  # by hand and says to skip them.
   checks:
+    if: ${{ !inputs.skip_checks }}
     uses: ./.github/workflows/checks.yml
     secrets:
       FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
 
   release:
     needs: checks
-    if: github.server_url == 'https://github.com'
+    if: >-
+      ${{ !cancelled() && github.server_url == 'https://github.com' && github.ref_type == 'tag' &&
+      (needs.checks.result == 'success' || inputs.skip_checks && needs.checks.result == 'skipped') }}
     # The GitHub release is made with the workflow's own token.
     permissions:
       contents: write
