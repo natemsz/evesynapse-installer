@@ -155,6 +155,8 @@ release workflow builds the six installer binaries and
 publishes them to the Forgejo release, then the GitHub release.
 It publishes only when the checks pass: the tests, and a real
 install on Windows and macOS (`.github/workflows/checks.yml`).
+When GitHub has no machine free for one of them, start the release
+workflow by hand on the tag with `skip_checks`.
 The GitHub workflow is the primary builder; the Forgejo
 workflow is the fallback, started by hand. A release needs a `FORGEJO_TOKEN`
 repository secret (a Forgejo token with repository write scope
