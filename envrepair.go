@@ -18,30 +18,44 @@ import (
 var misnamedEnvFiles = []string{".env.txt", "env.txt", "env", ".env.env"}
 
 // findMisnamedEnv returns the settings file in dir that has one of
-// those names, or "". It has to hold an EveSynapse setting.
+// those names, or "". It has to be EveSynapse's.
 func findMisnamedEnv(dir string) string {
 	for _, name := range misnamedEnvFiles {
 		path := filepath.Join(dir, name)
-		if hasSettings(path) {
+		if ourSettings(path) {
 			return path
 		}
 	}
 	return ""
 }
 
-// hasSettings reports whether a file sets at least one setting the
-// installer knows.
-func hasSettings(path string) bool {
+// readSettings returns what a settings file sets, misspelled names
+// put right. A file that can't be read sets nothing.
+func readSettings(path string) map[string]string {
 	if !isFile(path) {
-		return false
+		return nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		return nil
 	}
 	text, _ := repairEnv(string(data))
-	for key := range parseEnv(text) {
-		if _, ok := settingFor(key); ok {
+	return parseEnv(text)
+}
+
+// ourSettings reports whether a settings file is EveSynapse's. Other
+// projects have a .env too, and other EVE tools an EVE client ID, so
+// it takes the token key the installer makes and one thing more.
+func ourSettings(path string) bool {
+	set := readSettings(path)
+	if set["TOKEN_ENCRYPTION_KEY"] == "" && set["TOKEN_KEY_PROVIDER"] == "" {
+		return false
+	}
+	if isInstallerDatabase(set["DATABASE_URL"]) {
+		return true
+	}
+	for key := range set {
+		if _, known := settingFor(key); known && strings.HasPrefix(key, "EVE") {
 			return true
 		}
 	}
@@ -71,11 +85,12 @@ func repairEnv(data string) (string, []string) {
 	if reencoded {
 		fixed = append(fixed, "The settings file was saved in an encoding EveSynapse can't read.")
 	}
-	text = strings.ReplaceAll(text, "\r\n", "\n")
 
 	lines := strings.Split(text, "\n")
 	set := parseEnv(text)
 	for i, l := range lines {
+		before := len(fixed)
+		l, cr := strings.CutSuffix(l, "\r")
 		m := settingLine.FindStringSubmatch(l)
 		if m == nil {
 			continue
@@ -101,7 +116,13 @@ func repairEnv(data string) (string, []string) {
 		if sep != "=" {
 			fixed = append(fixed, key+" had no equals sign.")
 		}
+		if len(fixed) == before {
+			continue
+		}
 		lines[i] = key + "=" + value
+		if cr {
+			lines[i] += "\r"
+		}
 	}
 	return strings.Join(lines, "\n"), fixed
 }

@@ -7,13 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -128,20 +130,29 @@ func (a *answers) managedNotes() []string {
 // Finding the install
 // ---------------------------------------------------------------------------
 
-// installRecord remembers an install on macOS and Windows, where the
-// installer can be run from any folder.
+// installRecord remembers what an install was, and what it made. An
+// uninstall may delete only what the installer made.
 type installRecord struct {
 	Dir       string `json:"dir"`
 	SourceDir string `json:"source_dir,omitempty"` // the checkout, when built from one
 	Autostart bool   `json:"autostart"`
+	Postgres  bool   `json:"postgres"` // the postgres folder in Dir
+	Database  bool   `json:"database"` // the evesynapse role and database
+}
+
+// recordDir is the folder of the record: the account's on macOS and
+// Windows, where the installer can be run from any folder.
+var recordDir = func() (string, error) {
+	if isLinux() {
+		return "/var/lib/evesynapse-installer", nil
+	}
+	dir, err := os.UserConfigDir()
+	return filepath.Join(dir, "evesynapse-installer"), err
 }
 
 func recordPath() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "evesynapse-installer", "install.json"), nil
+	dir, err := recordDir()
+	return filepath.Join(dir, "install.json"), err
 }
 
 func readRecord() (installRecord, bool) {
@@ -157,7 +168,13 @@ func readRecord() (installRecord, bool) {
 	return rec, true
 }
 
-func writeRecord(rec installRecord) error {
+func (a *answers) writeRecord() error {
+	rec := installRecord{Dir: a.installDir, SourceDir: a.builtFrom, Autostart: a.autostart, Postgres: a.madePostgres, Database: a.madeDatabase}
+	if a.source == sourceDownload {
+		rec.SourceDir = ""
+	} else if a.source == sourceBuild {
+		rec.SourceDir = a.sourceDir
+	}
 	path, err := recordPath()
 	if err != nil {
 		return err
@@ -172,42 +189,113 @@ func writeRecord(rec installRecord) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
-// holdsInstall reports whether dir has any part of an install, so
-// one with a part missing is found too. The settings file of a
-// source checkout is a developer's own and doesn't count.
+// holdsInstall reports whether dir is an EveSynapse install. The
+// installer runs in whatever folder it was downloaded to, so a .env
+// or a postgres folder, which many projects have, is no proof.
 func holdsInstall(dir string) bool {
-	if isFile(filepath.Join(dir, startScriptName())) || isFile(filepath.Join(postgresHome(dir), "data", "PG_VERSION")) {
+	if isFile(filepath.Join(dir, startScriptName())) {
 		return true
 	}
 	if validateSourceDir(dir) == nil {
-		return false
+		return false // a developer's checkout, with its own .env
 	}
-	return isFile(filepath.Join(dir, exeName())) || hasSettings(filepath.Join(dir, ".env")) || findMisnamedEnv(dir) != ""
+	if isFile(filepath.Join(dir, exeName())) {
+		return true
+	}
+	env := filepath.Join(dir, ".env")
+	if !isFile(env) {
+		env = findMisnamedEnv(dir)
+	}
+	return ourSettings(env) && isInstallerDatabase(readSettings(env)["DATABASE_URL"])
 }
 
-// findInstall sets installed, and what the earlier install chose.
-// On macOS and Windows the folder the installer runs in comes first,
-// then the one it remembers.
+// holdsParts reports whether anything of an install is left in a
+// folder that is known to be one.
+func holdsParts(dir string) bool {
+	return holdsInstall(dir) || isFile(filepath.Join(dir, ".env")) || findMisnamedEnv(dir) != "" ||
+		isFile(filepath.Join(postgresHome(dir), "data", "PG_VERSION"))
+}
+
+// findInstall sets installed, and what the earlier install chose and
+// made. On macOS and Windows the folder the installer runs in comes
+// first, then the one it remembers.
 func (a *answers) findInstall() {
-	if isLinux() {
-		a.installed = holdsInstall(a.installDir) || isFile(serviceUnit)
-		if isFile(serviceUnit) && hasSystemd() {
-			out, _ := runCmd("systemctl", "is-enabled", "evesynapse")
-			a.autostart = out != "disabled"
-		}
-		return
-	}
 	rec, ok := readRecord()
-	if ok && !holdsInstall(a.installDir) && holdsInstall(rec.Dir) {
-		a.installDir = rec.Dir
+	if isLinux() {
+		a.installed = isFile(serviceUnit) || holdsParts(a.installDir)
+	} else {
+		if ok && !holdsInstall(a.installDir) && holdsParts(rec.Dir) {
+			a.installDir = rec.Dir
+		}
+		a.installed = holdsInstall(a.installDir) || ok && rec.Dir == a.installDir && holdsParts(a.installDir)
 	}
-	a.installed = holdsInstall(a.installDir)
-	if ok && a.installed && rec.Dir == a.installDir {
+	recorded := ok && a.installed && rec.Dir == a.installDir
+	if recorded {
 		a.autostart = rec.Autostart
+		a.madePostgres, a.madeDatabase = rec.Postgres, rec.Database
 		if validateSourceDir(rec.SourceDir) == nil {
 			a.builtFrom = rec.SourceDir
 		}
 	}
+	if !isLinux() && a.installed && a.builtFrom == "" && validateSourceDir(a.installDir) == nil {
+		// Installed inside a checkout: its own .env isn't the app's.
+		a.builtFrom = a.installDir
+	}
+	if a.installed && !recorded {
+		a.guessMade()
+	}
+	if isLinux() && isFile(serviceUnit) && hasSystemd() {
+		out, _ := runCmd("systemctl", "is-enabled", "evesynapse")
+		a.autostart = out != "disabled"
+	}
+}
+
+// guessMade fills in what the installer made for an install older than
+// the record: the folder it unpacks PostgreSQL to, and a database
+// with a password of the kind only the installer makes.
+func (a *answers) guessMade() {
+	conn := a.connection()
+	a.madeDatabase = false
+	if isInstallerDatabase(conn) {
+		u, _ := url.Parse(conn)
+		password, _ := u.User.Password()
+		a.madeDatabase = generatedPassword.MatchString(password)
+	}
+	home := postgresHome(a.installDir)
+	fi, err := os.Stat(filepath.Join(home, "pgsql"))
+	a.madePostgres = err == nil && fi.IsDir() || a.madeDatabase && isFile(filepath.Join(home, "postgres.log"))
+}
+
+// generatedPassword is what setup.sh and randomPassword make.
+var generatedPassword = regexp.MustCompile(`^([0-9a-f]{24}|[0-9a-f]{48})$`)
+
+// madeThisDatabase reports whether the installer made the database a
+// connection string names. Someone can make one of the same name.
+func (a *answers) madeThisDatabase(conn string) bool {
+	return a.madeDatabase && isInstallerDatabase(conn)
+}
+
+// claimPostgres makes the postgres folder the installer's, when there
+// is none yet. It is remembered at once, so a run that fails later
+// still knows it.
+func (a *answers) claimPostgres() {
+	if _, err := os.Lstat(postgresHome(a.installDir)); errors.Is(err, fs.ErrNotExist) {
+		a.madePostgres = true
+		_ = a.writeRecord() // the end of the install writes it again, and says so when it can't
+	}
+}
+
+// connection is the DATABASE_URL in the settings file, also while
+// that has the wrong name.
+func (a *answers) connection() string {
+	env := a.envPath()
+	if !isFile(env) {
+		env = findMisnamedEnv(filepath.Dir(env))
+	}
+	if conn := readSettings(env)["DATABASE_URL"]; conn != templateDatabaseURL {
+		return conn
+	}
+	return ""
 }
 
 // binaryPath is where the installed program is.
@@ -229,7 +317,7 @@ func (a *answers) envPath() string { return filepath.Join(filepath.Dir(a.binaryP
 // Windows. Windows won't replace a program that is running, and the
 // new one needs the old one's address.
 func stopLocalApp(a *answers) error {
-	switch runtime.GOOS {
+	switch goos {
 	case "darwin":
 		// launchd would start it again.
 		if plist, err := launchAgentPath(); err == nil && isFile(plist) {
@@ -243,7 +331,7 @@ func stopLocalApp(a *answers) error {
 				return ""
 			}
 			pid := strings.TrimSpace(string(data))
-			if name, _ := runCmd("ps", "-p", pid, "-o", "comm="); filepath.Base(name) != "evesynapse" {
+			if processName(pid) != "evesynapse" {
 				return ""
 			}
 			return pid
@@ -268,20 +356,67 @@ func stopLocalApp(a *answers) error {
 }
 
 // stopLocalPostgres stops the PostgreSQL under the install directory.
+// Its files must not be touched while it runs.
 func stopLocalPostgres(installDir string) error {
 	home := postgresHome(installDir)
 	dataDir := filepath.Join(home, "data")
-	binDir, err := findPostgresBin(home)
-	if err != nil {
-		return nil
+	pid, err := postgresPID(dataDir)
+	if pid == "" || err != nil {
+		return err
 	}
-	if _, err := runPG(binDir, "pg_ctl", "-D", dataDir, "status"); err != nil {
-		return nil // it isn't running
+	if binDir, err := findPostgresBin(home); err == nil {
+		_, _ = runPG(binDir, "pg_ctl", "-D", dataDir, "-m", "fast", "-w", "stop")
 	}
-	if out, err := runPG(binDir, "pg_ctl", "-D", dataDir, "-m", "fast", "-w", "stop"); err != nil {
-		return fmt.Errorf("PostgreSQL did not stop (%s)", out)
+	if pid, _ = postgresPID(dataDir); pid != "" {
+		// Its own tools are gone or damaged.
+		if goos == "windows" {
+			_, _ = runCmd("taskkill", "/PID", pid, "/T", "/F")
+		} else {
+			_, _ = runCmd("kill", "-INT", pid)
+		}
+	}
+	for deadline := time.Now().Add(30 * time.Second); pid != ""; time.Sleep(500 * time.Millisecond) {
+		if pid, err = postgresPID(dataDir); err != nil {
+			return err
+		}
+		if pid != "" && time.Now().After(deadline) {
+			return errors.New("PostgreSQL is still running. Restart this computer, then run this again")
+		}
 	}
 	return nil
+}
+
+// postgresPID is the process number of the PostgreSQL that has
+// dataDir open, or "" when none does. The file is left over after a
+// crash, and can name another program by then.
+func postgresPID(dataDir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dataDir, "postmaster.pid"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	pid, _, _ := strings.Cut(string(data), "\n")
+	pid = strings.TrimSpace(pid)
+	if !strings.HasPrefix(processName(pid), "postgres") {
+		return "", nil
+	}
+	return pid, nil
+}
+
+// processName is the program a process runs, or "".
+func processName(pid string) string {
+	if _, err := strconv.Atoi(pid); err != nil {
+		return ""
+	}
+	if goos == "windows" {
+		out, _ := runCmd("tasklist", "/FI", "PID eq "+pid, "/FO", "CSV", "/NH")
+		name, _, _ := strings.Cut(strings.TrimPrefix(out, `"`), `"`)
+		return name
+	}
+	out, _ := runCmd("ps", "-p", pid, "-o", "comm=")
+	return filepath.Base(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -326,7 +461,7 @@ func (a *answers) prepareRepair() {
 // made is still on this machine.
 func (a *answers) hasOwnDatabase() bool {
 	if !isLinux() {
-		return isFile(filepath.Join(postgresHome(a.installDir), "data", "PG_VERSION"))
+		return a.madePostgres && isFile(filepath.Join(postgresHome(a.installDir), "data", "PG_VERSION"))
 	}
 	if os.Geteuid() != 0 {
 		return false // a dry run, which can't look
@@ -424,10 +559,27 @@ func repairEnvFile(path string, note func(string)) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path+".before-repair", data, fi.Mode().Perm()); err != nil {
+	backup := path + envBackupMark + time.Now().Format("2006-01-02-150405")
+	if err := replaceFile(backup, data, fi.Mode().Perm()); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(text), fi.Mode().Perm())
+	return replaceFile(path, []byte(text), fi.Mode().Perm())
+}
+
+// envBackupMark is what a repair adds to the name of the settings
+// file it keeps, before the time.
+const envBackupMark = ".before-repair-"
+
+// envBackups are the settings files repairs have kept.
+func envBackups(env string) []string {
+	entries, _ := os.ReadDir(filepath.Dir(env))
+	var out []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), filepath.Base(env)+envBackupMark) {
+			out = append(out, filepath.Join(filepath.Dir(env), e.Name()))
+		}
+	}
+	return out
 }
 
 // localItems are the files and folders an install makes on macOS and
@@ -435,28 +587,35 @@ func repairEnvFile(path string, note func(string)) error {
 // nothing else in it is ever touched.
 func (a *answers) localItems() []string {
 	env := a.envPath()
-	items := []string{
-		a.binaryPath(), env, env + ".before-repair",
+	items := append([]string{
+		a.binaryPath(), env,
 		filepath.Join(a.installDir, startScriptName()),
 		filepath.Join(a.installDir, "evesynapse.log"),
 		filepath.Join(filepath.Dir(a.binaryPath()), "evesynapse.pid"),
-		postgresHome(a.installDir),
+	}, envBackups(env)...)
+	if a.madePostgres {
+		items = append(items, postgresHome(a.installDir))
 	}
-	return slices.DeleteFunc(items, func(p string) bool {
-		_, err := os.Lstat(p)
-		return err != nil
-	})
+	return items
 }
 
 // resetPermissions gives the account back its own files.
 func resetPermissions(paths ...string) error {
 	for _, p := range paths {
-		if runtime.GOOS == "windows" {
+		fi, err := os.Lstat(p)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			continue // not there, or what it points to isn't ours
+		}
+		if goos == "windows" {
 			_, _ = runCmd("attrib", "-R", p)
-			if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			if f, err := os.OpenFile(p, os.O_RDWR, 0); err == nil {
+				f.Close()
+				continue // it works, however it is set
+			}
+			if fi.IsDir() {
 				_, _ = runCmd("attrib", "-R", filepath.Join(p, "*"), "/S", "/D")
 			}
-			if out, err := runCmd("icacls", p, "/reset", "/T", "/C", "/Q"); err != nil {
+			if out, err := runCmd("icacls", p, "/reset", "/T", "/C", "/L", "/Q"); err != nil {
 				return fmt.Errorf("the permissions of %s could not be reset (%s). Run the installer as administrator once", p, out)
 			}
 			continue
@@ -470,7 +629,7 @@ func resetPermissions(paths ...string) error {
 		closed := p
 		if data := filepath.Join(p, "data"); isFile(filepath.Join(data, "PG_VERSION")) {
 			closed = data
-		} else if !hasSettings(p) {
+		} else if !ourSettings(p) {
 			continue
 		}
 		if out, err := runCmd("chmod", "-R", "go-rwx", closed); err != nil {
@@ -484,17 +643,11 @@ func resetPermissions(paths ...string) error {
 // installer made gets a new password and connection when the old one
 // doesn't work. Its data stays. Any other is only tried.
 func repairDatabase(ctx context.Context, a *answers, log, note func(string)) error {
-	conn := ""
-	if data, err := os.ReadFile(a.envPath()); err == nil {
-		conn = parseEnv(string(data))["DATABASE_URL"]
-	}
-	if conn == templateDatabaseURL {
-		conn = ""
-	}
+	conn := a.connection()
 	if conn == "" && !a.dbLocal {
 		return nil // a database given in this run
 	}
-	ours := conn == "" || isInstallerDatabase(conn)
+	ours := conn == "" || a.madeThisDatabase(conn) || !isLinux() && isInstallerDatabase(conn) && a.hasOwnDatabase()
 
 	binDir := ""
 	if ours && isLinux() {
@@ -513,6 +666,9 @@ func repairDatabase(ctx context.Context, a *answers, log, note func(string)) err
 		}
 		if !ours {
 			note("Your database did not answer: " + err.Error() + ".")
+			if isInstallerDatabase(conn) {
+				note("To give it a new password, run the installer again, choose to update, and set DATABASE_URL to PostgreSQL on this machine.")
+			}
 			return nil
 		}
 	}
@@ -539,13 +695,16 @@ func repairDatabase(ctx context.Context, a *answers, log, note func(string)) err
 // It returns the folder of the tools.
 func repairLocalPostgres(ctx context.Context, a *answers, log, note func(string)) (string, error) {
 	home := postgresHome(a.installDir)
-	if _, err := os.Stat(home); err != nil {
+	if _, err := os.Stat(home); err != nil || !a.madePostgres {
 		return "", nil
 	}
 	dataDir := filepath.Join(home, "data")
 	if entries, err := os.ReadDir(dataDir); err == nil && len(entries) > 0 && !isFile(filepath.Join(dataDir, "PG_VERSION")) {
-		aside := dataDir + "-damaged-" + time.Now().Format("2006-01-02-150405")
-		if err := os.Rename(dataDir, aside); err != nil {
+		if err := stopLocalPostgres(a.installDir); err != nil {
+			return "", err
+		}
+		aside := dataDir + damagedMark + time.Now().Format("2006-01-02-150405")
+		if err := onceReleased(func() error { return os.Rename(dataDir, aside) }); err != nil {
 			return "", err
 		}
 		note("The database folder was damaged. It is kept as " + aside + ".")
@@ -556,21 +715,37 @@ func repairLocalPostgres(ctx context.Context, a *answers, log, note func(string)
 	}
 	if err != nil {
 		note("PostgreSQL had files missing.")
+		if err := stopLocalPostgres(a.installDir); err != nil {
+			return "", err
+		}
 		// The tools come in a folder of their own, beside the data.
-		if err := os.RemoveAll(filepath.Join(home, "pgsql")); err != nil {
-			return "", fmt.Errorf("the damaged PostgreSQL could not be removed: %v", err)
+		if err := removeAll(filepath.Join(home, "pgsql")); err != nil {
+			return "", err
 		}
 		if binDir, err = fetchPostgres(ctx, a.installDir, log); err != nil {
 			return "", err
 		}
 	}
-	if isFile(filepath.Join(dataDir, "PG_VERSION")) && !pgReady(binDir) {
-		if err := startPostgres(binDir, a.installDir, log); err != nil {
+	if isFile(filepath.Join(dataDir, "PG_VERSION")) {
+		pid, err := postgresPID(dataDir)
+		if err != nil {
 			return "", err
+		}
+		if pid == "" && pgReady(binDir) {
+			return "", errors.New("another PostgreSQL is using port 5432, so the one with your data can't start. Stop the other one, then repair again")
+		}
+		if pid == "" {
+			if err := startPostgres(binDir, a.installDir, log); err != nil {
+				return "", err
+			}
 		}
 	}
 	return binDir, nil
 }
+
+// damagedMark is what a repair adds to the name of a database folder
+// it sets aside, before the time.
+const damagedMark = "-damaged-"
 
 // checkPostgresTools runs the tools the installer and the start
 // script need, and looks for the files a new database is made from.
@@ -608,7 +783,9 @@ func tryDatabase(binDir, conn string) error {
 		return nil
 	}
 	password, _ := u.User.Password()
-	u.User = url.User(u.User.Username())
+	if u.User != nil {
+		u.User = url.User(u.User.Username())
+	}
 	cmd := exec.Command(psql, "-w", "-d", u.String(), "-tAc", "SELECT 1")
 	// The password stays out of the command line, which every
 	// account on the machine can read.
@@ -654,11 +831,14 @@ func uninstallLinux(a *answers, next func(), note func(string)) error {
 	}
 	next()
 	env := a.envPath()
+	if _, err := restoreEnvName(env); err != nil {
+		return err
+	}
 	if a.deleteData {
 		if err := dropDatabase(a, note); err != nil {
 			return err
 		}
-		if err := removeAll(env, env+".before-repair"); err != nil {
+		if err := removeAll(append(envBackups(env), env)...); err != nil {
 			return err
 		}
 		next()
@@ -678,14 +858,15 @@ func uninstallLinux(a *answers, next func(), note func(string)) error {
 	}
 	// The settings are readable by the service's group, which goes
 	// with its account, and another group can get the same number.
-	for _, p := range []string{env, env + ".before-repair"} {
-		if isFile(p) {
-			if err := os.Chown(p, 0, 0); err != nil {
-				return err
-			}
-			if err := os.Chmod(p, 0o600); err != nil {
-				return err
-			}
+	for _, p := range append(envBackups(env), env) {
+		if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Chown(p, 0, 0); err != nil {
+			return err
+		}
+		if err := os.Chmod(p, 0o600); err != nil {
+			return err
 		}
 	}
 	if _, err := runCmd("id", "evesynapse"); err == nil {
@@ -693,8 +874,12 @@ func uninstallLinux(a *answers, next func(), note func(string)) error {
 			note("The evesynapse account is still here (" + out + ").")
 		}
 	}
-	keptNote(a, note)
-	note("PostgreSQL is still installed, because other programs may use it.")
+	if err := finishUninstall(a, note); err != nil {
+		return err
+	}
+	if a.madeDatabase {
+		note("PostgreSQL itself is still installed, because other programs may use it.")
+	}
 	next()
 	return nil
 }
@@ -708,19 +893,37 @@ func uninstallLocal(a *answers, next func(), note func(string)) error {
 	}
 	next()
 	home, env := postgresHome(a.installDir), a.envPath()
-	if a.deleteData {
-		// A database in another PostgreSQL has to be dropped there.
-		if !a.hasOwnDatabase() {
-			if err := dropDatabase(a, note); err != nil {
-				return err
-			}
-		}
-	}
-	if err := stopLocalPostgres(a.installDir); err != nil {
+	if _, err := restoreEnvName(env); err != nil {
 		return err
 	}
+	if a.deleteData && !a.hasOwnDatabase() {
+		// It is in a PostgreSQL that was here before.
+		if err := dropDatabase(a, note); err != nil {
+			return err
+		}
+	}
+	if a.madePostgres {
+		if err := stopLocalPostgres(a.installDir); err != nil {
+			return err
+		}
+	}
 	if a.deleteData {
-		if err := removeAll(env, env+".before-repair", home); err != nil {
+		items := envBackups(env)
+		if ourSettings(env) {
+			items = append(items, env)
+		} else if isFile(env) {
+			note(env + " was left alone, because it does not look like EveSynapse's.")
+		}
+		if a.madePostgres {
+			items = append(items, filepath.Join(home, "data"))
+			entries, _ := os.ReadDir(home)
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), "data"+damagedMark) {
+					items = append(items, filepath.Join(home, e.Name()))
+				}
+			}
+		}
+		if err := removeAll(items...); err != nil {
 			return err
 		}
 		next()
@@ -730,52 +933,76 @@ func uninstallLocal(a *answers, next func(), note func(string)) error {
 		filepath.Join(a.installDir, startScriptName()),
 		filepath.Join(a.installDir, "evesynapse.log"),
 		filepath.Join(filepath.Dir(a.binaryPath()), "evesynapse.pid"),
-		filepath.Join(home, "pgsql"),
-		filepath.Join(home, "pg_ctl.log"),
-		filepath.Join(home, "postgres.log"),
+	}
+	if a.madePostgres {
+		items = append(items, filepath.Join(home, "pgsql"), filepath.Join(home, "pg_ctl.log"), filepath.Join(home, "postgres.log"))
 	}
 	if cache, err := os.UserCacheDir(); err == nil {
 		items = append(items, filepath.Join(cache, "evesynapse-installer"))
 	}
-	if a.deleteData {
-		if rec, err := recordPath(); err == nil {
-			items = append(items, filepath.Dir(rec))
-		}
-	}
 	if err := removeAll(items...); err != nil {
 		return err
 	}
-	_ = os.Remove(home) // only when empty
-	keptNote(a, note)
+	if a.madePostgres {
+		_ = os.Remove(home) // only when empty
+	}
+	if err := finishUninstall(a, note); err != nil {
+		return err
+	}
 	next()
 	return nil
 }
 
-// keptNote removes the install directory when nothing is left in it,
-// and otherwise says what an uninstall that keeps the data kept.
-func keptNote(a *answers, note func(string)) {
-	if os.Remove(a.installDir) == nil {
-		return
-	}
+// finishUninstall says what was kept, and removes the install
+// directory when nothing is left in it. The record goes with the
+// data: it is what a later install finds the data by.
+func finishUninstall(a *answers, note func(string)) error {
 	if a.deleteData {
-		if isLinux() {
+		dir, err := recordDir()
+		if err != nil {
+			return err
+		}
+		if err := removeAll(dir); err != nil {
+			return err
+		}
+	} else {
+		kept := false
+		if isFile(a.envPath()) {
+			kept = true
+			note("Your settings are still in " + a.envPath() + ".")
+		}
+		if a.hasOwnDatabase() {
+			kept = true
+			if isLinux() {
+				note("Your database is still in PostgreSQL.")
+			} else {
+				note("Your database is still in " + filepath.Join(postgresHome(a.installDir), "data") + ".")
+			}
+		}
+		if kept {
+			note("To use them again, run the installer again.")
+			if err := a.writeRecord(); err != nil {
+				note("Run it in " + a.installDir + ", because that folder could not be remembered: " + err.Error() + ".")
+			}
+		}
+	}
+	if os.Remove(a.installDir) != nil && a.deleteData && isLinux() {
+		if _, err := os.Stat(a.installDir); err == nil {
 			note("Files the installer did not make are still in " + a.installDir + ".")
 		}
-		return
 	}
-	note("Your settings and database are still here. Run the installer again to use them.")
-	note("The settings are in " + a.envPath() + ".")
+	return nil
 }
 
 // dropDatabase deletes the database this installer made in a
 // PostgreSQL it doesn't run itself. Any other database is left alone.
 func dropDatabase(a *answers, note func(string)) error {
-	data, err := os.ReadFile(a.envPath())
-	if err != nil {
+	conn := a.connection()
+	if conn == "" {
 		note("There were no settings to find the database with, so it was left alone.")
 		return nil
 	}
-	if !isInstallerDatabase(parseEnv(string(data))["DATABASE_URL"]) {
+	if !a.madeThisDatabase(conn) {
 		note("The installer did not make your database, so it was left alone.")
 		return nil
 	}

@@ -28,7 +28,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -207,7 +206,7 @@ func ensureGo(ctx context.Context, line func(string)) (string, error) {
 		return "", fmt.Errorf("could not find a place to put Go: %v", err)
 	}
 	bin := filepath.Join(dir, "go", "bin", "go")
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		bin += ".exe"
 	}
 	if v := goVersionOf(bin); v != "" && goVersionAtLeast(v, goVersion) {
@@ -378,7 +377,7 @@ func findPostgresBin(root string) (string, error) {
 
 // exeSuffix is ".exe" on Windows, "" elsewhere.
 func exeSuffix() string {
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		return ".exe"
 	}
 	return ""
@@ -405,7 +404,8 @@ func pgReady(binDir string) bool {
 
 // runPG runs a PostgreSQL tool with args, returning its
 // combined output and error.
-func runPG(binDir, tool string, args ...string) (string, error) {
+// A test replaces it, like runCmd.
+var runPG = func(binDir, tool string, args ...string) (string, error) {
 	path := tool
 	if binDir != "" {
 		path = pgBin(binDir, tool)
@@ -473,6 +473,7 @@ func ensurePostgres(ctx context.Context, a *answers, line func(string)) (string,
 		line("PostgreSQL is already running on this machine; using it.")
 	} else {
 		var err error
+		a.claimPostgres()
 		binDir, err = fetchPostgres(ctx, a.installDir, line)
 		if err != nil {
 			return "", err
@@ -487,7 +488,11 @@ func ensurePostgres(ctx context.Context, a *answers, line func(string)) (string,
 	}
 	var lastErr error
 	for _, su := range localSuperusers() {
-		url, err := createLocalDB(binDir, su, password)
+		url, created, err := createLocalDB(binDir, su, password)
+		if created {
+			a.madeDatabase = true
+			_ = a.writeRecord() // written again at the end
+		}
 		if err == nil {
 			return url, nil
 		}
@@ -517,22 +522,23 @@ func localSuperusers() []string {
 // (the data directory initdb creates here listens only on
 // localhost), so no superuser password is needed; the role
 // password is set on the role itself.
-func createLocalDB(binDir, su, password string) (string, error) {
+func createLocalDB(binDir, su, password string) (conn string, created bool, err error) {
 	// -d postgres: psql otherwise opens a database named after su,
 	// and only the postgres superuser has one.
 	if out, err := runPG(binDir, "psql", "-h", "localhost", "-p", "5432", "-U", su, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-c",
 		"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'evesynapse') THEN CREATE ROLE evesynapse LOGIN PASSWORD '"+password+"'; ELSE ALTER ROLE evesynapse PASSWORD '"+password+"'; END IF; END $$;"); err != nil {
 		// PostgreSQL can quote the statement in its error, and
 		// this text is what people paste into bug reports.
-		return "", fmt.Errorf("could not create the evesynapse database role as %s: %v (%s)", su, err, strings.ReplaceAll(out, password, "***"))
+		return "", false, fmt.Errorf("could not create the evesynapse database role as %s: %v (%s)", su, err, strings.ReplaceAll(out, password, "***"))
 	}
 	out, err := runPG(binDir, "psql", "-h", "localhost", "-p", "5432", "-U", su, "-d", "postgres", "-tAc", "SELECT 1 FROM pg_database WHERE datname = 'evesynapse'")
 	if err != nil || !strings.Contains(out, "1") {
 		if out, err := runPG(binDir, "createdb", "-h", "localhost", "-p", "5432", "-U", su, "-O", "evesynapse", "evesynapse"); err != nil {
-			return "", fmt.Errorf("could not create the evesynapse database: %v (%s)", err, out)
+			return "", false, fmt.Errorf("could not create the evesynapse database: %v (%s)", err, out)
 		}
+		created = true
 	}
-	return "postgres://evesynapse:" + password + "@localhost:5432/evesynapse?sslmode=disable", nil
+	return "postgres://evesynapse:" + password + "@localhost:5432/evesynapse?sslmode=disable", created, nil
 }
 
 // fetchPostgres downloads the EnterpriseDB PostgreSQL binaries
@@ -678,7 +684,7 @@ func startLocalApp(ctx context.Context, a *answers, binPath string, line func(st
 // startScriptName is the start script's file name. macOS runs a
 // .command file on a double click, and opens a .sh in an editor.
 func startScriptName() string {
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		return "start-evesynapse.cmd"
 	}
 	return "start-evesynapse.command"
@@ -702,13 +708,13 @@ func writeStartScript(a *answers, binPath string) (string, error) {
 	// Paths are written relative to the script, so a folder name
 	// in any alphabet stays out of it.
 	quote := quoteSh
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		quote = quoteCmd
 	}
 	path := func(p string) string {
 		if r, err := filepath.Rel(a.installDir, p); err == nil {
 			p = r
-			if runtime.GOOS != "windows" {
+			if goos != "windows" {
 				p = "./" + r
 			}
 		}
@@ -726,7 +732,7 @@ func writeStartScript(a *answers, binPath string) (string, error) {
 
 	var lines []string
 	eol := "\n"
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		eol = "\r\n"
 		lines = append(lines,
 			"@echo off",
@@ -814,7 +820,7 @@ func launchAgentPath() (string, error) {
 // addLoginItem makes script run at every login. launchd also runs
 // it at once, and started says so.
 func addLoginItem(script string) (started bool, err error) {
-	switch runtime.GOOS {
+	switch goos {
 	case "darwin":
 		plist, err := launchAgentPath()
 		if err != nil {
@@ -841,13 +847,13 @@ func addLoginItem(script string) (started bool, err error) {
 		}
 		return false, nil
 	}
-	return false, fmt.Errorf("starting at login is not supported on %s", runtime.GOOS)
+	return false, fmt.Errorf("starting at login is not supported on %s", goos)
 }
 
 // removeLoginItem takes away the login item an earlier install
 // made, if there is one.
 func removeLoginItem() error {
-	switch runtime.GOOS {
+	switch goos {
 	case "darwin":
 		plist, err := launchAgentPath()
 		if err != nil {

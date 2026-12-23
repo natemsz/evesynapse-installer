@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -152,7 +151,18 @@ func runInstallLinux(ctx context.Context, a *answers, steps []installStep, step 
 	if a.source == sourceBuild {
 		args = []string{"--build"}
 	}
-	if err := runSetupScript(ctx, script, args, env, steps, done, step, line); err != nil {
+	a.forgetGivenDatabase()
+	err = runSetupScript(ctx, script, args, env, steps, done, step, func(l string) {
+		if l == databaseCreatedLine {
+			a.madeDatabase = true
+		}
+		line(l)
+	})
+	// Also after a failure: the database can be there by then.
+	if recErr := a.writeRecord(); recErr != nil {
+		log("The install could not be remembered: " + recErr.Error())
+	}
+	if err != nil {
 		return err
 	}
 	// setup.sh's markers cover steps 0-4; the service step is
@@ -344,6 +354,18 @@ func runSetupScript(ctx context.Context, script string, args, env []string, step
 	return nil
 }
 
+// databaseCreatedLine is what setup.sh prints when it made the
+// database, and not when it found one.
+const databaseCreatedLine = "Created the database 'evesynapse'."
+
+// forgetGivenDatabase notes that a database the person gave in this
+// run is theirs, also when the installer made the one before it.
+func (a *answers) forgetGivenDatabase() {
+	if a.action == actInstall && !a.dbLocal && a.databaseURL != "" && a.databaseURL != "present" {
+		a.madeDatabase = false
+	}
+}
+
 // runInstallLocal installs on macOS and Windows: the binary
 // is fetched for this platform (download) or built here with
 // the Go the installer provides (build from source),
@@ -388,6 +410,7 @@ func runInstallLocal(ctx context.Context, a *answers, steps []installStep, step 
 
 	// The database: provision one on this machine, or use the
 	// connection string the operator gave.
+	a.forgetGivenDatabase()
 	if a.dbLocal {
 		url, err := ensurePostgres(ctx, a, log)
 		if err != nil {
@@ -409,11 +432,7 @@ func runInstallLocal(ctx context.Context, a *answers, steps []installStep, step 
 	done++
 	step(done)
 
-	rec := installRecord{Dir: a.installDir, Autostart: a.autostart}
-	if a.source == sourceBuild {
-		rec.SourceDir = a.sourceDir
-	}
-	if err := writeRecord(rec); err != nil {
+	if err := a.writeRecord(); err != nil {
 		log("The install folder could not be remembered: " + err.Error())
 	}
 	if err := startLocalApp(ctx, a, binPath, log); err != nil {
@@ -494,6 +513,12 @@ func copyFile(src, dst string, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
+	return replaceFile(dst, data, perm)
+}
+
+// replaceFile writes a file under another name and gives it its own
+// when it is whole.
+func replaceFile(dst string, data []byte, perm os.FileMode) error {
 	tmp := dst + ".new"
 	if err := os.WriteFile(tmp, data, perm); err != nil {
 		return err
@@ -510,7 +535,7 @@ func copyFile(src, dst string, perm os.FileMode) error {
 // it is tried for ten seconds.
 func onceReleased(change func() error) error {
 	err := change()
-	for i := 0; i < 20 && err != nil && runtime.GOOS == "windows"; i++ {
+	for i := 0; i < 20 && err != nil && goos == "windows"; i++ {
 		time.Sleep(500 * time.Millisecond)
 		err = change()
 	}
@@ -519,7 +544,7 @@ func onceReleased(change func() error) error {
 
 // exeName is the binary's file name on this platform.
 func exeName() string {
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		return "evesynapse.exe"
 	}
 	return "evesynapse"

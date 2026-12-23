@@ -10,17 +10,39 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+// installerEnv is a settings file the installer wrote.
+const installerEnv = "EVE_CLIENT_ID=abc\nTOKEN_ENCRYPTION_KEY=00ff\n" +
+	"DATABASE_URL=postgres://evesynapse:0123456789abcdef01234567@localhost:5432/evesynapse?sslmode=disable\n"
+
+// onStandInMac makes the rest of a test work as if on macOS, with an
+// empty home folder and no way to run a program: an uninstall run for
+// real would stop services and drop databases.
+func onStandInMac(t *testing.T) {
+	t.Helper()
+	record := filepath.Join(t.TempDir(), "record")
+	wasOS, wasCmd, wasPG, wasDir := goos, runCmd, runPG, recordDir
+	t.Cleanup(func() { goos, runCmd, runPG, recordDir = wasOS, wasCmd, wasPG, wasDir })
+	t.Setenv("HOME", t.TempDir())
+	goos = "darwin"
+	recordDir = func() (string, error) { return record, nil }
+	runCmd = func(name string, args ...string) (string, error) {
+		t.Errorf("the test tried to run %s %q", name, args)
+		return "", os.ErrPermission
+	}
+	runPG = func(_, tool string, args ...string) (string, error) { return runCmd(tool, args...) }
+}
+
 // fakeInstall fills a folder with what an install on macOS or
 // Windows leaves there, and a file of the person's own.
 func fakeInstall(t *testing.T) *answers {
 	t.Helper()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	onStandInMac(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	a := &answers{installDir: t.TempDir(), given: map[string]bool{}, edits: map[string]string{}, installed: true}
 	for name, body := range map[string]string{
 		exeName():                   "program",
 		startScriptName():           "script",
-		".env":                      "EVE_CLIENT_ID=abc\n",
+		".env":                      installerEnv,
 		"evesynapse.log":            "log",
 		"postgres/data/PG_VERSION":  "18\n",
 		"postgres/pgsql/share/file": "tool",
@@ -35,6 +57,7 @@ func fakeInstall(t *testing.T) *answers {
 			t.Fatal(err)
 		}
 	}
+	a.findInstall()
 	return a
 }
 
@@ -58,9 +81,6 @@ func filesIn(t *testing.T, dir string) []string {
 // TestUninstallRemovesOnlyItsOwn runs the macOS and Windows
 // uninstall. The folder can be the person's Downloads.
 func TestUninstallRemovesOnlyItsOwn(t *testing.T) {
-	if !isLinux() {
-		t.Skip("it would remove this account's real login item")
-	}
 	for _, tc := range []struct {
 		deleteData bool
 		left       []string
@@ -88,7 +108,7 @@ func TestUninstallRemovesOnlyItsOwn(t *testing.T) {
 func TestRepairFindsRenamedSettings(t *testing.T) {
 	a := fakeInstall(t)
 	env := a.envPath()
-	if err := os.WriteFile(env, []byte("EVE_CLIENT_SERCET=abc\nADDR=nowhere\n"), 0o600); err != nil {
+	if err := os.WriteFile(env, []byte(installerEnv+"EVE_CLIENT_SERCET=abc\nADDR=nowhere\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(env, env+".txt"); err != nil {
@@ -108,7 +128,11 @@ func TestRepairFindsRenamedSettings(t *testing.T) {
 	if parseEnv(string(got))["EVE_CLIENT_SECRET"] != "abc" {
 		t.Errorf("the settings are %q", got)
 	}
-	before, _ := os.ReadFile(env + ".before-repair")
+	backups := envBackups(env)
+	if len(backups) != 1 {
+		t.Fatalf("the file as it was is kept %d times", len(backups))
+	}
+	before, _ := os.ReadFile(backups[0])
 	if !strings.Contains(string(before), "SERCET") {
 		t.Errorf("the file as it was is %q", before)
 	}
@@ -123,20 +147,119 @@ func TestRepairFindsRenamedSettings(t *testing.T) {
 	}
 }
 
-// TestSourceCheckoutIsNoInstall: a developer's own .env must never be
-// taken for an install, which an uninstall could delete.
-func TestSourceCheckoutIsNoInstall(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "cmd", "evesynapse"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"go.mod", ".env"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("EVE_CLIENT_ID=abc\n"), 0o644); err != nil {
-			t.Fatal(err)
+// TestOtherProjectsAreNoInstall: the installer runs in any folder. One
+// taken for an install by mistake could have its files deleted.
+func TestOtherProjectsAreNoInstall(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"a web project":     {".env": "DATABASE_URL=postgres://a@localhost/a\nADDR=:80\n", "postgres/data/PG_VERSION": "18\n"},
+		"another EVE tool":  {".env": "EVE_CLIENT_ID=abc\nTOKEN_ENCRYPTION_KEY=00ff\n"},
+		"a renamed .env":    {".env.txt": "DISCORD_BOT_TOKEN=abc\n"},
+		"a source checkout": {".env": installerEnv, "go.mod": "module evesynapse\n", "cmd/evesynapse/main.go": "package main\n", exeName(): "program"},
+	} {
+		dir := t.TempDir()
+		for file, body := range files {
+			path := filepath.Join(dir, filepath.FromSlash(file))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if holdsInstall(dir) {
+			t.Errorf("%s counts as an install", name)
 		}
 	}
-	if holdsInstall(dir) {
-		t.Error("a source checkout counts as an install")
+}
+
+// TestUninstallLeavesOthersDatabaseFolder: without a sign that the
+// installer made it, a postgres folder beside the app stays.
+func TestUninstallLeavesOthersDatabaseFolder(t *testing.T) {
+	a := fakeInstall(t)
+	a.action, a.deleteData = actUninstall, true
+	if err := os.RemoveAll(filepath.Join(a.installDir, "postgres", "pgsql")); err != nil {
+		t.Fatal(err)
+	}
+	env := "TOKEN_ENCRYPTION_KEY=00ff\nEVE_CLIENT_ID=abc\nDATABASE_URL=postgres://me:mine@db.example.com/eve\n"
+	if err := os.WriteFile(a.envPath(), []byte(env), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.findInstall()
+	if err := uninstallLocal(a, func() {}, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"my notes.txt", "postgres/data/PG_VERSION", "postgres/postgres.log"}
+	if left := filesIn(t, a.installDir); !slices.Equal(left, want) {
+		t.Errorf("it left %q, want %q", left, want)
+	}
+}
+
+// TestUninstallDeletesRenamedSettings: they hold secrets too.
+func TestUninstallDeletesRenamedSettings(t *testing.T) {
+	a := fakeInstall(t)
+	a.action, a.deleteData = actUninstall, true
+	if err := os.Rename(a.envPath(), a.envPath()+".txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := uninstallLocal(a, func() {}, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if left := filesIn(t, a.installDir); !slices.Equal(left, []string{"my notes.txt"}) {
+		t.Errorf("it left %q", left)
+	}
+}
+
+// TestMadeThisDatabase: somebody's own database can have our name.
+// What the installer remembers counts, and a guess only without it.
+func TestMadeThisDatabase(t *testing.T) {
+	made := "postgres://evesynapse:0123456789abcdef01234567@localhost:5432/evesynapse"
+	own := "postgres://evesynapse:hunter2@localhost:5432/evesynapse"
+	yes, no := &installRecord{Database: true}, &installRecord{}
+	for _, tc := range []struct {
+		conn string
+		rec  *installRecord
+		want bool
+	}{
+		{made, nil, true},
+		{own, nil, false},
+		{made, no, false},
+		{own, yes, true},
+		{"postgres://localhost:5432/evesynapse", yes, false},
+		{"postgres://evesynapse:0123456789abcdef01234567@db.example.com/evesynapse", yes, false},
+	} {
+		a := fakeInstall(t)
+		if err := os.WriteFile(a.envPath(), []byte("TOKEN_ENCRYPTION_KEY=00ff\nEVE_CLIENT_ID=abc\nDATABASE_URL="+tc.conn+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if tc.rec != nil {
+			a.madePostgres, a.madeDatabase = tc.rec.Postgres, tc.rec.Database
+			if err := a.writeRecord(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.findInstall()
+		if got := a.madeThisDatabase(a.connection()); got != tc.want {
+			t.Errorf("with the record %+v, %s counts as ours: %t", tc.rec, tc.conn, got)
+		}
+	}
+}
+
+// TestClaimPostgres: a postgres folder that was there first stays its
+// owner's, and a new one is remembered before the install is done.
+func TestClaimPostgres(t *testing.T) {
+	for _, there := range []bool{false, true} {
+		onStandInMac(t)
+		a := &answers{installDir: t.TempDir()}
+		if there {
+			if err := os.MkdirAll(filepath.Join(postgresHome(a.installDir), "data"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.claimPostgres()
+		rec, _ := readRecord()
+		if a.madePostgres == there || rec.Postgres == there {
+			t.Errorf("folder there first %t: claimed %t, remembered %t", there, a.madePostgres, rec.Postgres)
+		}
 	}
 }
 

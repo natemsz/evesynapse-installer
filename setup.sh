@@ -661,8 +661,12 @@ BEGIN
 END
 \$\$;
 SQL
-    su postgres -c "psql -tAc \"SELECT 1 FROM pg_database WHERE datname = 'evesynapse'\"" | grep -q 1 \
-      || su postgres -c "createdb -O evesynapse evesynapse" || die "could not create the evesynapse database"
+    if ! su postgres -c "psql -tAc \"SELECT 1 FROM pg_database WHERE datname = 'evesynapse'\"" | grep -q 1; then
+      su postgres -c "createdb -O evesynapse evesynapse" || die "could not create the evesynapse database"
+      # The installer looks for this line: only a database it made is
+      # deleted by an uninstall.
+      echo "Created the database 'evesynapse'."
+    fi
     echo "PostgreSQL ready: database 'evesynapse' owned by role 'evesynapse'."
   else
     die "no PostgreSQL tools found on this machine; install PostgreSQL $PG_VERSION or newer and run this again"

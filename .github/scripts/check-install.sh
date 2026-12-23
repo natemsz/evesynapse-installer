@@ -22,8 +22,10 @@ run_key='HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
 unit=/etc/systemd/system/evesynapse.service
 exe=""
 if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+from=""
 if [ "$RUNNER_OS" = Linux ]; then
   dir=/opt/evesynapse
+  from="$RUNNER_TEMP"
 else
   dir="$RUNNER_TEMP/EveSynapse & 100% check" # people name folders like this
   mkdir -p "$dir"
@@ -48,11 +50,10 @@ fail() {
 }
 
 # run_installer fails when the installer has not ended in ten
-# minutes: a hung install must say so, not time out quietly.
+# minutes: a hung install must say so, not time out quietly. It runs
+# in the folder $from, or in the install folder.
 run_installer() {
-  local from="$dir"
-  if [ "$RUNNER_OS" = Linux ]; then from="$RUNNER_TEMP"; fi
-  (cd "$from" && exec "$installer" "$@" > "$log" 2>&1 < /dev/null) &
+  (cd "${from:-$dir}" && exec "$installer" "$@" > "$log" 2>&1 < /dev/null) &
   local pid=$!
   for _ in $(seq 600); do
     kill -0 "$pid" 2> /dev/null || break
@@ -168,7 +169,12 @@ wait_for_site
 [ "$(token_key)" = "$key" ] || fail "The new install did not take the old settings."
 
 echo "=== An uninstall that deletes the data"
-run_installer --uninstall --delete-data
+other="$RUNNER_TEMP/another project"
+mkdir -p "$other/postgres/data"
+echo "18" > "$other/postgres/data/PG_VERSION"
+printf 'EVE_CLIENT_ID=theirs\nDATABASE_URL=postgres://them@localhost/theirs\n' > "$other/.env"
+from="$other" run_installer --uninstall --delete-data
+[ -f "$other/.env" ] && [ -f "$other/postgres/data/PG_VERSION" ] || fail "It deleted files of another project."
 if site_answers; then fail "The site still answers."; fi
 if has_login_item; then fail "The login item is still there."; fi
 [ "$(ls -A "$dir")" = "my notes.txt" ] || fail "More is left than the person's own file."
@@ -176,5 +182,15 @@ if [ "$RUNNER_OS" = Linux ]; then
   if id evesynapse > /dev/null 2>&1; then fail "The evesynapse account is still there."; fi
   if [ -e "$unit" ]; then fail "The service is still there."; fi
   if su postgres -c "psql -lqtA" | grep -q '^evesynapse|'; then fail "The database is still there."; fi
+fi
+
+if [ "$RUNNER_OS" = Linux ]; then
+  echo "=== A database that was here first"
+  su postgres -c "psql -qc \"CREATE ROLE evesynapse LOGIN PASSWORD 'theirs'\""
+  su postgres -c "createdb -O evesynapse evesynapse"
+  run_installer
+  wait_for_site
+  run_installer --uninstall --delete-data
+  su postgres -c "psql -lqtA" | grep -q '^evesynapse|' || fail "It deleted a database it did not make."
 fi
 echo "Everything passed."

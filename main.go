@@ -122,11 +122,13 @@ type answers struct {
 	// does not count: the operator still sees that prompt.
 	given map[string]bool
 
-	action     action   // install or update, repair, uninstall
-	installed  bool     // there is an EveSynapse here already
-	builtFrom  string   // the checkout an install here was built from
-	deleteData bool     // uninstall: the settings and database go too
-	notes      []string // what a repair or uninstall did, for the done screen
+	action       action   // install or update, repair, uninstall
+	installed    bool     // there is an EveSynapse here already
+	builtFrom    string   // the checkout an install here was built from
+	madePostgres bool     // the installer made the postgres folder
+	madeDatabase bool     // the installer made the evesynapse database
+	deleteData   bool     // uninstall: the settings and database go too
+	notes        []string // what a repair or uninstall did, for the done screen
 
 	autostart    bool   // start EveSynapse at login, or at boot on Linux
 	startScript  string // macOS and Windows: the script that starts it

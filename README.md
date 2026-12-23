@@ -77,7 +77,7 @@ A repair (`--repair`) keeps your settings and data. It puts back:
   the PostgreSQL files the installer downloaded
 - a settings file renamed to `.env.txt` or saved in the wrong
   encoding, and settings with a misspelled name. The file as it
-  was is kept as `.env.before-repair`
+  was is kept beside it, named `.env.before-repair-` and the time
 - file permissions
 - the app's sign-in to the database the installer made
 
@@ -85,8 +85,9 @@ It lists what it changed, and the settings it can't fix itself.
 
 An uninstall (`--uninstall`) keeps your settings and database for
 a later install. `--uninstall --delete-data` deletes them too.
-Only files the installer or the app made are removed. On Linux
-PostgreSQL itself stays installed.
+Only files the installer or the app made are removed, and only a
+database the installer made. On Linux PostgreSQL itself stays
+installed.
 
 The app listens on 127.0.0.1:8080. Your reverse proxy is yours
 to arrange: point Ferron, Caddy, nginx, or a Cloudflare Tunnel

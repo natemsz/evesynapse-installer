@@ -21,6 +21,12 @@ on:
       FORGEJO_TOKEN:
         required: false
 
+# A new push makes the runs of the older one pointless, and macOS
+# machines are scarce.
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' && github.ref_name != 'main' }}
+
 permissions:
   contents: read
 
