@@ -53,6 +53,9 @@ jobs:
   release:
     needs: checks
     if: github.server_url == 'https://github.com'
+    # The GitHub release is made with the workflow's own token.
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     env:
       FORGEJO_API: https://forge.natems.dev/api/v1/repos/EveSynapse/evesynapse-installer
