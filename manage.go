@@ -258,7 +258,7 @@ func stopLocalApp(a *answers) error {
 		}
 	case "windows":
 		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
-			"$p = Get-Process evesynapse -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:EVESYNAPSE_EXE }; if ($p) { $p | Stop-Process -Force; $p | Wait-Process -Timeout 20 }")
+			"$p = @(Get-Process | Where-Object Path -eq $env:EVESYNAPSE_EXE); if ($p) { $p | Stop-Process -Force -ErrorAction Stop; $p | Wait-Process -Timeout 20 -ErrorAction Stop }; exit 0")
 		cmd.Env = append(os.Environ(), "EVESYNAPSE_EXE="+a.binaryPath())
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("EveSynapse is still running (%s). Close it, then run this again", strings.TrimSpace(string(out)))

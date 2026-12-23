@@ -96,7 +96,7 @@ jobs:
       - name: Install, repair and uninstall EveSynapse
         run: |
           as_root=()
-          if [ "$RUNNER_OS" = Linux ]; then as_root=(sudo -E); fi
+          if [ "$RUNNER_OS" = Linux ]; then as_root=(sudo env "RUNNER_OS=$RUNNER_OS" "RUNNER_TEMP=$RUNNER_TEMP"); fi
           "${as_root[@]}" .github/scripts/check-install.sh "$PWD/dist/evesynapse-installer$(go env GOEXE)"
       - name: Report the result to Forgejo
         if: always()
