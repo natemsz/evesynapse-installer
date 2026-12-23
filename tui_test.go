@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
@@ -35,6 +36,20 @@ func TestScreenFitsAndCenters(t *testing.T) {
 		}
 		if d := left - right; d < -1 || d > 1 {
 			t.Errorf("%dx%d: margins are %d left and %d right", w, h, left, right)
+		}
+	}
+}
+
+// TestFailedScreenShowsTheError: the failure screen names the step
+// and the reason, not only the progress lines before it.
+func TestFailedScreenShowsTheError(t *testing.T) {
+	m := newModel(&answers{dbLocal: true}, false)
+	m.width, m.height = 80, 24
+	next, _ := m.Update(installDoneMsg{err: errors.New("the server log says why"), output: "Starting PostgreSQL...\n"})
+	screen := stripANSI(next.View())
+	for _, want := range []string{"The install stopped at:", "the server log says why", "Starting PostgreSQL..."} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("the screen does not show %q:\n%s", want, screen)
 		}
 	}
 }

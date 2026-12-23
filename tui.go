@@ -89,6 +89,7 @@ type model struct {
 	totalSteps int
 	failedAt   string
 	failOut    string
+	failErr    error
 	installCh  chan tea.Msg
 	quitting   bool
 	// returnToReview is set when a prompt was entered from the
@@ -178,6 +179,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.stage = stageFailed
 			m.failOut = msg.output
+			m.failErr = msg.err
 			if m.step < m.totalSteps {
 				m.failedAt = installStepsFor(m.a)[m.step].name
 			} else {
@@ -796,8 +798,14 @@ func (m model) stageBody(h int) string {
 
 	case stageFailed:
 		b.WriteString(errStyle.Render("The install stopped at: "+m.failedAt) + "\n\n")
+		used := 0
+		if m.failErr != nil {
+			why := lipgloss.NewStyle().Width(m.bodyWidth()).Render(m.failErr.Error())
+			b.WriteString(why + "\n\n")
+			used = lipgloss.Height(why) + 1
+		}
 		b.WriteString("What the installer said:\n")
-		b.WriteString(lastLines(m.failOut, max(4, min(30, h-10))))
+		b.WriteString(lastLines(m.failOut, max(4, min(30, h-10-used))))
 		b.WriteString("\n" + mutedStyle.Render("Press Enter to finish."))
 		return b.String()
 	}
@@ -868,6 +876,9 @@ func runTUI(a *answers, dryRun bool) {
 			plainDoneNotes(a)
 		case stageFailed:
 			fmt.Fprintln(os.Stderr, "The install stopped at: "+m.failedAt)
+			if m.failErr != nil {
+				fmt.Fprintln(os.Stderr, m.failErr)
+			}
 			fmt.Fprint(os.Stderr, lastLines(m.failOut, 30))
 			os.Exit(1)
 		}

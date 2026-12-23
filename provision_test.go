@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGoVersionAtLeast(t *testing.T) {
@@ -318,5 +320,43 @@ func TestProbeFetchHosts(t *testing.T) {
 	unreachable.Close()
 	if err := probeFetchHosts(context.Background(), http.DefaultClient, unreachableURL); err == nil {
 		t.Errorf("probeFetchHosts accepted an unreachable host")
+	}
+}
+
+// TestStartServerLeavesTheServerRunning: the server keeps pg_ctl's
+// output open for as long as it runs, and the install must not wait
+// for that. The stand-in pg_ctl leaves a process behind the same way.
+func TestStartServerLeavesTheServerRunning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in pg_ctl is a shell script")
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\nsleep 20 &\necho started\n"
+	if err := os.WriteFile(filepath.Join(dir, "pg_ctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	if err := startServer(dir, dir, dir); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("startServer waited %s for the server it started", took)
+	}
+}
+
+// TestStartServerSaysWhy: a failed start carries what pg_ctl and
+// the server's log said.
+func TestStartServerSaysWhy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in pg_ctl is a shell script")
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho could not start server\necho port in use >> \"$4\"\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "pg_ctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := startServer(dir, dir, dir)
+	if err == nil || !strings.Contains(err.Error(), "could not start server") || !strings.Contains(err.Error(), "port in use") {
+		t.Errorf("the error does not say why: %v", err)
 	}
 }

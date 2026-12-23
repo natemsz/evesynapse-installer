@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -413,6 +414,35 @@ func runPG(binDir, tool string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// startServer starts the server with pg_ctl. The server inherits
+// the handles pg_ctl was given and keeps them open for as long
+// as it runs, so reading pg_ctl's output through a pipe, the way
+// runPG does, never reaches the end on Windows. The output goes
+// to a file instead, and the ends of that file and of the
+// server's log are the error text when the start fails.
+func startServer(binDir, dataDir, logDir string) error {
+	outPath := filepath.Join(logDir, "pg_ctl.log")
+	logPath := filepath.Join(logDir, "postgres.log")
+	out, err := os.Create(outPath)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	cmd := exec.Command(pgBin(binDir, "pg_ctl"), "-D", dataDir, "-l", logPath, "start")
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if err := cmd.Run(); err != nil {
+		var said []string
+		for _, p := range []string{outPath, logPath} {
+			if data, readErr := os.ReadFile(p); readErr == nil && len(data) > 0 {
+				said = append(said, strings.TrimSpace(lastLines(string(data), 5)))
+			}
+		}
+		return fmt.Errorf("%v (%s)", err, strings.Join(said, "\n"))
+	}
+	return nil
+}
+
 // randomPassword returns 24 random hex characters, the way
 // setup.sh generates the role password.
 func randomPassword() (string, error) {
@@ -455,9 +485,12 @@ func ensurePostgres(ctx context.Context, a *answers, line func(string)) (string,
 	// started, and on most packaged installs; a PostgreSQL the
 	// operator installed another way may use their own login
 	// as the superuser instead, so that is the fallback.
+	// Windows names the login in USERNAME, not USER.
 	superusers := []string{"postgres"}
-	if u := os.Getenv("USER"); u != "" && u != "postgres" {
-		superusers = append(superusers, u)
+	for _, name := range []string{"USER", "USERNAME"} {
+		if u := os.Getenv(name); u != "" && !slices.Contains(superusers, u) {
+			superusers = append(superusers, u)
+		}
 	}
 	var lastErr error
 	for _, su := range superusers {
@@ -477,14 +510,18 @@ func ensurePostgres(ctx context.Context, a *answers, line func(string)) (string,
 // localhost), so no superuser password is needed; the role
 // password is set on the role itself.
 func createLocalDB(binDir, su, password string) (string, error) {
-	if _, err := runPG(binDir, "psql", "-h", "localhost", "-p", "5432", "-U", su, "-v", "ON_ERROR_STOP=1", "-q", "-c",
+	// -d postgres: psql otherwise opens a database named after su,
+	// and only the postgres superuser has one.
+	if out, err := runPG(binDir, "psql", "-h", "localhost", "-p", "5432", "-U", su, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-c",
 		"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'evesynapse') THEN CREATE ROLE evesynapse LOGIN PASSWORD '"+password+"'; ELSE ALTER ROLE evesynapse PASSWORD '"+password+"'; END IF; END $$;"); err != nil {
-		return "", fmt.Errorf("could not create the evesynapse database role as %s: %v", su, err)
+		// PostgreSQL can quote the statement in its error, and
+		// this text is what people paste into bug reports.
+		return "", fmt.Errorf("could not create the evesynapse database role as %s: %v (%s)", su, err, strings.ReplaceAll(out, password, "***"))
 	}
-	out, err := runPG(binDir, "psql", "-h", "localhost", "-p", "5432", "-U", su, "-tAc", "SELECT 1 FROM pg_database WHERE datname = 'evesynapse'")
+	out, err := runPG(binDir, "psql", "-h", "localhost", "-p", "5432", "-U", su, "-d", "postgres", "-tAc", "SELECT 1 FROM pg_database WHERE datname = 'evesynapse'")
 	if err != nil || !strings.Contains(out, "1") {
-		if _, err := runPG(binDir, "createdb", "-h", "localhost", "-p", "5432", "-U", su, "-O", "evesynapse", "evesynapse"); err != nil {
-			return "", fmt.Errorf("could not create the evesynapse database: %v", err)
+		if out, err := runPG(binDir, "createdb", "-h", "localhost", "-p", "5432", "-U", su, "-O", "evesynapse", "evesynapse"); err != nil {
+			return "", fmt.Errorf("could not create the evesynapse database: %v (%s)", err, out)
 		}
 	}
 	return "postgres://evesynapse:" + password + "@localhost:5432/evesynapse?sslmode=disable", nil
@@ -539,7 +576,9 @@ func startPostgres(binDir, installDir string, line func(string)) error {
 	dataDir := filepath.Join(postgresHome(installDir), "data")
 	if _, err := os.Stat(filepath.Join(dataDir, "PG_VERSION")); err != nil {
 		line("Setting up the local PostgreSQL data directory...")
-		if out, err := runPG(binDir, "initdb", "-D", dataDir, "-E", "UTF8", "--auth=trust"); err != nil {
+		// Without -U the superuser is named after the login that
+		// runs the installer, and there is no "postgres".
+		if out, err := runPG(binDir, "initdb", "-D", dataDir, "-U", "postgres", "-E", "UTF8", "--auth=trust"); err != nil {
 			return fmt.Errorf("initdb failed: %v (%s)", err, out)
 		}
 	}
@@ -547,8 +586,8 @@ func startPostgres(binDir, installDir string, line func(string)) error {
 		return nil
 	}
 	line("Starting PostgreSQL...")
-	if out, err := runPG(binDir, "pg_ctl", "-D", dataDir, "-l", filepath.Join(postgresHome(installDir), "postgres.log"), "start"); err != nil {
-		return fmt.Errorf("PostgreSQL did not start: %v (%s)", err, out)
+	if err := startServer(binDir, dataDir, postgresHome(installDir)); err != nil {
+		return fmt.Errorf("PostgreSQL did not start: %v", err)
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
@@ -596,23 +635,23 @@ func xmlEscape(s string) string {
 // still started now and the warning says how to run it by
 // hand: the install never ends with the app not running and
 // nothing said about it.
-func startLocalApp(ctx context.Context, a *answers, binPath string, line func(string)) error {
+func startLocalApp(a *answers, binPath string, line func(string)) error {
 	switch runtime.GOOS {
 	case "darwin":
 		agents, err := os.UserHomeDir()
 		if err != nil {
-			return startNow(ctx, a, binPath, line, "could not find the home directory for the login item")
+			return startNow(a, binPath, line, "could not find the home directory for the login item")
 		}
 		plistDir := filepath.Join(agents, "Library", "LaunchAgents")
 		plistPath := filepath.Join(plistDir, "app.evesynapse.plist")
 		if err := os.MkdirAll(plistDir, 0o755); err != nil {
-			return startNow(ctx, a, binPath, line, "could not create the login item folder")
+			return startNow(a, binPath, line, "could not create the login item folder")
 		}
 		if err := os.WriteFile(plistPath, []byte(launchdPlist(binPath, a.installDir)), 0o644); err != nil {
-			return startNow(ctx, a, binPath, line, "could not write the login item")
+			return startNow(a, binPath, line, "could not write the login item")
 		}
 		if out, err := runCmd("launchctl", "load", plistPath); err != nil {
-			return startNow(ctx, a, binPath, line, "the login item did not load ("+strings.TrimSpace(out)+")")
+			return startNow(a, binPath, line, "the login item did not load ("+strings.TrimSpace(out)+")")
 		}
 		line("EveSynapse starts at login (launchd).")
 		return nil
@@ -620,10 +659,10 @@ func startLocalApp(ctx context.Context, a *answers, binPath string, line func(st
 		task := "EveSynapse"
 		quoted := "\"" + binPath + "\""
 		if out, err := runCmd("schtasks", "/create", "/tn", task, "/tr", quoted, "/sc", "onlogon", "/rl", "limited", "/f"); err != nil {
-			return startNow(ctx, a, binPath, line, "the logon task did not create ("+strings.TrimSpace(out)+")")
+			return startNow(a, binPath, line, "the logon task did not create ("+strings.TrimSpace(out)+")")
 		}
 		if out, err := runCmd("schtasks", "/run", "/tn", task); err != nil {
-			return startNow(ctx, a, binPath, line, "the logon task did not start ("+strings.TrimSpace(out)+")")
+			return startNow(a, binPath, line, "the logon task did not start ("+strings.TrimSpace(out)+")")
 		}
 		line("EveSynapse starts at logon (scheduled task).")
 		return nil
@@ -636,8 +675,10 @@ func startLocalApp(ctx context.Context, a *answers, binPath string, line func(st
 // warning for the done screen. The app reads the .env beside
 // the binary (or in its working directory), so it starts in
 // the install directory.
-func startNow(ctx context.Context, a *answers, binPath string, line func(string), why string) error {
-	cmd := exec.CommandContext(ctx, binPath)
+func startNow(a *answers, binPath string, line func(string), why string) error {
+	// No context: the install's own ends with the install, and
+	// the app has to outlive it.
+	cmd := exec.Command(binPath)
 	cmd.Dir = a.installDir
 	cmd.Stdout = nil
 	cmd.Stderr = nil

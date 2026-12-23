@@ -356,7 +356,7 @@ func runInstallLocal(ctx context.Context, a *answers, steps []installStep, step 
 	done++
 	step(done)
 
-	if err := startLocalApp(ctx, a, binPath, log); err != nil {
+	if err := startLocalApp(a, binPath, log); err != nil {
 		return fmt.Errorf("could not start EveSynapse: %v", err)
 	}
 	done++
