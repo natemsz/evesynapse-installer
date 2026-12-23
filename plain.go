@@ -160,7 +160,6 @@ func plainDoneNotes(a *answers) {
 		fmt.Println("  Settings: /opt/evesynapse/.env")
 		fmt.Println("  Check the service: sudo systemctl status evesynapse")
 	} else {
-		fmt.Println("  The binary is at " + a.installDir + string(os.PathSeparator) + exeName())
 		fmt.Println("  Settings: " + a.installDir + string(os.PathSeparator) + ".env")
 		if a.dbLocal {
 			fmt.Println("  PostgreSQL is at " + a.installDir + string(os.PathSeparator) + "postgres")

@@ -851,7 +851,6 @@ func (m *model) doneNotes() string {
 		b.WriteString("  Settings: /opt/evesynapse/.env\n")
 		b.WriteString("  Check the service: sudo systemctl status evesynapse\n")
 	} else {
-		b.WriteString("  The binary is at " + filepath.Join(a.installDir, exeName()) + "\n")
 		b.WriteString("  Settings: " + filepath.Join(a.installDir, ".env") + "\n")
 		if a.dbLocal {
 			b.WriteString("  PostgreSQL is at " + filepath.Join(a.installDir, "postgres") + "\n")

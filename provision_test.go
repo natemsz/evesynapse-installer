@@ -375,7 +375,7 @@ func TestStartScript(t *testing.T) {
 		{"postgres://evesynapse:x@localhost:5432/evesynapse", "status\nstart\napp\n"},
 		{"postgres://evesynapse:x@db.example.com:5432/evesynapse", "app\n"},
 	} {
-		dir := filepath.Join(t.TempDir(), "Eve Synapse")
+		dir := filepath.Join(t.TempDir(), "Eve's $HOME & more")
 		bin := filepath.Join(dir, "postgres", "pgsql", "bin")
 		for path, body := range map[string]string{
 			filepath.Join(bin, "initdb"):                         "",
@@ -391,7 +391,7 @@ func TestStartScript(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		script, err := writeStartScript(dir, filepath.Join(dir, "evesynapse"))
+		script, err := writeStartScript(&answers{installDir: dir}, filepath.Join(dir, "evesynapse"))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -180,9 +180,9 @@ func runInstallLinux(ctx context.Context, a *answers, steps []installStep, step 
 // startNote says how EveSynapse starts on macOS and Windows.
 func (a *answers) startNote() string {
 	if a.autostart {
-		return "EveSynapse starts at login. To start it by hand, run: " + a.startScript
+		return "EveSynapse starts at login. To start it by hand, open: " + a.startScript
 	}
-	return "To start EveSynapse, run: " + a.startScript
+	return "To start EveSynapse, open: " + a.startScript
 }
 
 // healthWait is how long a first start may take to answer.
@@ -370,7 +370,7 @@ func runInstallLocal(ctx context.Context, a *answers, steps []installStep, step 
 	done++
 	step(done)
 
-	if err := startLocalApp(a, binPath, log); err != nil {
+	if err := startLocalApp(ctx, a, binPath, log); err != nil {
 		return fmt.Errorf("could not start EveSynapse: %v", err)
 	}
 	done++

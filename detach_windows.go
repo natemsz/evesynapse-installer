@@ -17,3 +17,10 @@ const createNoWindow = 0x08000000
 func detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
 }
+
+// startScriptCmd runs the start script the way the login item does.
+func startScriptCmd(script string) *exec.Cmd {
+	cmd := exec.Command("cmd.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: startCommand(script), CreationFlags: createNoWindow}
+	return cmd
+}

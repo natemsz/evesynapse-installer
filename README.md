@@ -61,7 +61,7 @@ it fails partway and leaves you to finish it by hand.
 
 Starting by itself is a question in the install, on by default.
 On macOS and Windows the installer writes a start script,
-`start-evesynapse.sh` or `start-evesynapse.cmd`, that starts the
+`start-evesynapse.command` or `start-evesynapse.cmd`, that starts the
 PostgreSQL it set up and then the app. The login item runs that
 script; with the option off, run it yourself.
 

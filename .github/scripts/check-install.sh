@@ -11,7 +11,7 @@
 set -euo pipefail
 
 installer="$1"
-dir="$RUNNER_TEMP/EveSynapse check" # people's folders have spaces
+dir="$RUNNER_TEMP/EveSynapse & 100% check" # people name folders like this
 log="$RUNNER_TEMP/install.log"
 plist="$HOME/Library/LaunchAgents/app.evesynapse.plist"
 run_key='HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -96,7 +96,7 @@ stop_all
 echo "=== The login item, with everything stopped"
 if [ "$RUNNER_OS" = Windows ]; then
   # What Windows does with the entry when someone signs in.
-  MSYS_NO_PATHCONV=1 powershell -NoProfile -Command "Start-Process cmd.exe -ArgumentList '/c', (Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').EveSynapse"
+  MSYS_NO_PATHCONV=1 powershell -NoProfile -Command "(New-Object -ComObject WScript.Shell).Run((Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').EveSynapse)"
 else
   launchctl load "$plist"
 fi
