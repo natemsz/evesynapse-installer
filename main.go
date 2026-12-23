@@ -44,7 +44,7 @@ import (
 const tagline = "Lightweight, fast, and comprehensive EVE Online companion."
 
 // Credits, worded exactly as Nate wrote them.
-const creditsLine = "natemsz / Burzrujat  ·  (C) 2026 Synap6 - natems.dev"
+const creditsLine = "natemsz / Burzrujat  ·  © 2026 natemsz - natems.dev"
 
 const (
 	sourceBuild    = "build"
