@@ -147,9 +147,26 @@ func plainManage(a *answers, r *bufio.Reader) error {
 		return nil
 	}
 	for {
-		choice, err := askChoice(r, a.manageQuestion()+" What would you like to do?", manageOptions(), 0)
+		choice, err := askChoice(r, a.manageQuestion()+" What would you like to do?", a.manageOptions(), 0)
 		if err != nil {
 			return err
+		}
+		if choice == moveChoice {
+			usual := newInstallDir()
+			fmt.Println(moveHelp)
+			dir, err := ask(r, "Folder to move EveSynapse to ["+usual+"]:")
+			if err != nil {
+				return err
+			}
+			if dir == "" {
+				dir = usual
+			}
+			if err := a.setMoveTo(dir); err != nil {
+				fmt.Println(err.Error() + ".")
+				continue
+			}
+			a.prepareRepair()
+			return nil
 		}
 		switch action(choice) {
 		case actInstall:

@@ -212,7 +212,7 @@ func (m model) handleReviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.a.given["databaseURL"] = false
 			return m, m.enterStage(stageDB)
 		case cur.edit == "folder" && m.a.installed:
-			m.notice = "EveSynapse stays in this folder. To move it, uninstall it first."
+			m.notice = "An update stays in this folder. To move EveSynapse, run the installer again and choose Move."
 		case cur.edit == "folder":
 			return m, m.enterStage(stageInstallDir)
 		case cur.edit == "autostart":

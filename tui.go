@@ -42,6 +42,7 @@ const (
 	stageContact
 	stageAutostart
 	stageInstallDir // only from the review
+	stageMoveTo     // only from the first question
 	stageReview
 	stageEdit
 	stageInstall
@@ -230,7 +231,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // isPromptStage reports whether the current stage takes text input.
 func (m *model) isPromptStage() bool {
 	switch m.stage {
-	case stageSourceDir, stageDBURL, stageClientID, stageClientSecret, stageCallback, stageContact, stageInstallDir:
+	case stageSourceDir, stageDBURL, stageClientID, stageClientSecret, stageCallback, stageContact, stageInstallDir, stageMoveTo:
 		return true
 	}
 	return false
@@ -341,6 +342,12 @@ func (m *model) enterStage(s stage) tea.Cmd {
 		m.startPrompt(s, "Folder holding the EveSynapse checkout", prefill, false)
 	case stageInstallDir:
 		m.startPrompt(s, "Folder to install EveSynapse in", a.installDir, false)
+	case stageMoveTo:
+		usual := newInstallDir()
+		if usual == a.installDir {
+			usual = ""
+		}
+		m.startPrompt(s, "Folder to move EveSynapse to", usual, false)
 	case stageDownload:
 		m.dlAttempts = nil
 		m.dlPct = 0
@@ -395,10 +402,13 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch m.stage {
 	case stageManage:
-		if !m.pick(msg, len(manageOptions())) {
+		if !m.pick(msg, len(m.a.manageOptions())) {
 			return m, nil
 		}
 		m.a.given = maps.Clone(m.preset)
+		if m.choice == moveChoice {
+			return m, m.enterStage(stageMoveTo)
+		}
 		switch action(m.choice) {
 		case actInstall:
 			m.a.action = actInstall
@@ -468,6 +478,20 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if msg.String() == "esc" {
 			return m, m.advanceFrom(stageSource - 1)
+		}
+		return m, nil
+
+	case stageMoveTo:
+		switch msg.String() {
+		case "enter":
+			if err := m.a.setMoveTo(m.input.Value()); err != nil {
+				m.errMsg = err.Error()
+				return m, nil
+			}
+			m.a.prepareRepair()
+			return m, m.advanceFrom(stageManage)
+		case "esc":
+			return m, m.enterStage(stageManage)
 		}
 		return m, nil
 
@@ -797,7 +821,7 @@ func (m model) stageBody(h int) string {
 	var b strings.Builder
 	switch m.stage {
 	case stageManage:
-		return m.promptBody("What would you like to do?", []string{m.a.manageQuestion()}, m.choiceBlock(manageOptions()), choiceHint)
+		return m.promptBody("What would you like to do?", []string{m.a.manageQuestion()}, m.choiceBlock(m.a.manageOptions()), choiceHint)
 
 	case stageUninstall:
 		return m.promptBody("Uninstall EveSynapse?", []string{m.a.manageQuestion()}, m.choiceBlock(uninstallOptions()), choiceHint)
@@ -820,6 +844,9 @@ func (m model) stageBody(h int) string {
 
 	case stageInstallDir:
 		return m.promptBody("Where should EveSynapse be installed?", []string{"Its settings and database go in the same folder."}, m.input.View(), promptHint)
+
+	case stageMoveTo:
+		return m.promptBody("Where should EveSynapse go?", []string{moveHelp}, m.input.View(), promptHint)
 
 	case stageDownload:
 		if m.dlErr != nil {

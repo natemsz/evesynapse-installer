@@ -5,7 +5,8 @@
 # every default taken, and expects the site to answer:
 #   - after a new install
 #   - from the login item alone, as after a restart
-#   - on Windows, from the Start menu alone
+#   - on Windows and macOS, from the Start menu or the app alone
+#   - there, after a move from a folder like Downloads to the usual one
 #   - after a repair of an install with files lost and renamed
 #   - after another install over the running one, with starting by
 #     itself turned off
@@ -24,23 +25,29 @@ unit=/etc/systemd/system/evesynapse.service
 exe=""
 if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
 from=""
+# On Windows and macOS the first install goes where an earlier installer
+# would have put it, in a folder with a name like people give them. The
+# installer itself is run somewhere else, and leaves nothing there.
+old="$RUNNER_TEMP/Tom & Jo's 100% check"
+from="$RUNNER_TEMP/run from here"
+mkdir -p "$from"
 case "$RUNNER_OS" in
-  Linux)
-    dir=/opt/evesynapse
-    from="$RUNNER_TEMP" ;;
+  Linux) dir=/opt/evesynapse ;;
   Windows)
-    # An account can have a name like this one. The installer is run
-    # where a browser saves it, and installs somewhere else.
-    local_data="$RUNNER_TEMP/Tom & Jo 100% check"
-    dir="$local_data/Programs/EveSynapse"
-    from="$RUNNER_TEMP/Downloads"
-    mkdir -p "$local_data" "$from"
+    dir="$old"
+    local_data="$RUNNER_TEMP/Tom & Jo 100% data" # an account can have such a name
+    usual="$local_data/Programs/EveSynapse"
+    mkdir -p "$old" "$local_data"
     LOCALAPPDATA="$(cygpath -w "$local_data")"
-    export LOCALAPPDATA
-    shortcut="$APPDATA/Microsoft/Windows/Start Menu/Programs/EveSynapse.lnk" ;;
+    EVESYNAPSE_INSTALL_DIR="$(cygpath -w "$old")"
+    export LOCALAPPDATA EVESYNAPSE_INSTALL_DIR
+    launcher="$APPDATA/Microsoft/Windows/Start Menu/Programs/EveSynapse.lnk" ;;
   macOS)
-    dir="$RUNNER_TEMP/EveSynapse & 100% check" # people name folders like this
-    mkdir -p "$dir" ;;
+    dir="$old"
+    usual="$HOME/Library/Application Support/EveSynapse"
+    mkdir -p "$old"
+    export EVESYNAPSE_INSTALL_DIR="$old"
+    launcher="$HOME/Applications/EveSynapse.app" ;;
 esac
 
 # The runner image sets these for its own PostgreSQL, and Git Bash
@@ -62,10 +69,9 @@ fail() {
 }
 
 # run_installer fails when the installer has not ended in ten
-# minutes: a hung install must say so, not time out quietly. It runs
-# in the folder $from, or in the install folder.
+# minutes: a hung install must say so, not time out quietly.
 run_installer() {
-  (cd "${from:-$dir}" && exec "$installer" "$@" > "$log" 2>&1 < /dev/null) &
+  (cd "$from" && exec "$installer" "$@" > "$log" 2>&1 < /dev/null) &
   local pid=$!
   for _ in $(seq 600); do
     kill -0 "$pid" 2> /dev/null || break
@@ -116,6 +122,16 @@ start_from_login_item() {
   esac
 }
 
+start_from_launcher() {
+  case "$RUNNER_OS" in
+    Windows) MSYS_NO_PATHCONV=1 powershell -NoProfile -Command 'Invoke-Item -LiteralPath (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\EveSynapse.lnk")' ;;
+    macOS) open "$launcher" ;;
+  esac
+}
+
+# in_database runs one statement in the app's database.
+in_database() { "$dir/postgres/pgsql/bin/psql" -h localhost -U postgres -d evesynapse -v ON_ERROR_STOP=1 -qtAc "$1"; }
+
 token_key() { grep '^TOKEN_ENCRYPTION_KEY=' "$dir/.env"; }
 
 # damage does what people do by accident, all at once.
@@ -136,11 +152,12 @@ damage() {
       chmod 700 "$dir" ;;
     Windows)
       reg delete "$run_key" //v EveSynapse //f > /dev/null
-      rm "$dir/postgres/pgsql/bin/psql.exe" "$shortcut"
+      rm "$dir/postgres/pgsql/bin/psql.exe" "$launcher"
       MSYS_NO_PATHCONV=1 icacls "$(cygpath -w "$dir/.env.txt")" /inheritance:r > /dev/null
       MSYS_NO_PATHCONV=1 attrib +R "$(cygpath -w "$dir/start-evesynapse.cmd")" ;;
     macOS)
       rm "$plist" "$dir/postgres/pgsql/bin/psql"
+      rm -r "$launcher"
       chmod 000 "$dir/.env.txt"
       chmod 755 "$dir/postgres/data" ;;
   esac
@@ -156,10 +173,27 @@ echo "=== The login item, with everything stopped"
 start_from_login_item
 wait_for_site
 
-if [ "$RUNNER_OS" = Windows ]; then
-  echo "=== The Start menu, with everything stopped"
+if [ "$RUNNER_OS" != Linux ]; then
+  echo "=== A move to the usual folder"
+  key="$(token_key)"
+  in_database "CREATE TABLE came_along (n int)"
+  echo "mine" > "$old/my notes.txt"
+  unset EVESYNAPSE_INSTALL_DIR
+  run_installer --move
+  dir="$usual"
+  wait_for_site
+  [ "$(ls -A "$old")" = "my notes.txt" ] || fail "The move left more than the person's own file, or took it along."
+  [ "$(token_key)" = "$key" ] || fail "The move lost the token key."
+  [ "$(in_database "SELECT count(*) FROM came_along")" = 0 ] || fail "The move lost the database."
+
+  echo "=== The login item after the move, with everything stopped"
   stop_all
-  MSYS_NO_PATHCONV=1 powershell -NoProfile -Command 'Invoke-Item -LiteralPath (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\EveSynapse.lnk")'
+  start_from_login_item
+  wait_for_site
+
+  echo "=== The Start menu or the app, with everything stopped"
+  stop_all
+  start_from_launcher
   wait_for_site
 fi
 
@@ -171,8 +205,8 @@ wait_for_site
 [ "$(token_key)" = "$key" ] || fail "The repair lost the token key."
 grep -q '^EVE_CALLBACK_URL=' "$dir/.env" || fail "The misspelled setting is still misspelled."
 has_login_item || fail "The repair did not bring the login item back."
-if [ "$RUNNER_OS" = Windows ]; then
-  [ -f "$shortcut" ] || fail "The repair did not bring the Start menu entry back."
+if [ "$RUNNER_OS" != Linux ]; then
+  [ -e "$launcher" ] || fail "The repair did not bring the Start menu entry or the app back."
 fi
 
 echo "=== Another install over the running one, not starting by itself"
@@ -200,10 +234,8 @@ from="$other" run_installer --uninstall --delete-data
 if site_answers; then fail "The site still answers."; fi
 if has_login_item; then fail "The login item is still there."; fi
 [ "$(ls -A "$dir")" = "my notes.txt" ] || fail "More is left than the person's own file."
-if [ "$RUNNER_OS" = Windows ]; then
-  [ ! -e "$shortcut" ] || fail "The Start menu entry is still there."
-  [ -z "$(ls -A "$from")" ] || fail "The installer left files where it was run."
-fi
+if [ "$RUNNER_OS" != Linux ] && [ -e "$launcher" ]; then fail "The Start menu entry or the app is still there."; fi
+[ -z "$(ls -A "$from")" ] || fail "The installer left files where it was run."
 if [ "$RUNNER_OS" = Linux ]; then
   if id evesynapse > /dev/null 2>&1; then fail "The evesynapse account is still there."; fi
   if [ -e "$unit" ]; then fail "The service is still there."; fi

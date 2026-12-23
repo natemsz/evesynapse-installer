@@ -38,7 +38,11 @@ func installStepsFor(a *answers) []installStep {
 		// The checks see to the database themselves.
 		install := *a
 		install.action, install.dbLocal = actInstall, false
-		return append([]installStep{{name: "Checking what needs repair"}}, installStepsFor(&install)...)
+		first := []installStep{{name: "Checking what needs repair"}}
+		if a.moveTo != "" {
+			first = []installStep{{name: "Moving EveSynapse"}, first[0]}
+		}
+		return append(first, installStepsFor(&install)...)
 	}
 	if !isLinux() {
 		steps := []installStep{{name: "Getting EveSynapse"}}
@@ -104,17 +108,28 @@ func runInstall(ctx context.Context, a *answers, cb installCallbacks) (string, e
 		}
 	}
 
+	// firstDone ends a step that comes before those of an install.
+	firstDone := func() {
+		step(1)
+		all := step
+		steps, step = steps[1:], func(done int) { all(done + 1) }
+	}
+
 	switch {
 	case a.action == actUninstall:
 		err := runUninstall(a, step, log)
 		return out.String(), err
 	case a.action == actRepair:
+		if a.moveTo != "" {
+			if err := moveInstall(a, log); err != nil {
+				return out.String(), err
+			}
+			firstDone()
+		}
 		if err := repairFirst(ctx, a, log); err != nil {
 			return out.String(), err
 		}
-		step(1)
-		all := step
-		steps, step = steps[1:], func(done int) { all(done + 1) }
+		firstDone()
 	case a.installed:
 		if _, err := restoreEnvName(a.envPath()); err != nil {
 			return out.String(), err
@@ -218,8 +233,10 @@ func runInstallLinux(ctx context.Context, a *answers, steps []installStep, step 
 // startNote says how EveSynapse starts on macOS and Windows.
 func (a *answers) startNote() string {
 	note := "To start EveSynapse, open: " + a.startScript
-	if a.inStartMenu {
+	if a.hasLauncher && goos == "windows" {
 		note = "To start or open it, choose EveSynapse in the Start menu."
+	} else if a.hasLauncher {
+		note = "To start or open it, find EveSynapse with Spotlight (Command and Space)."
 	}
 	if a.autostart {
 		return "EveSynapse starts at login. " + note

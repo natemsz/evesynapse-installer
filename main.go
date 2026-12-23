@@ -44,7 +44,7 @@ import (
 const tagline = "Lightweight, fast, and comprehensive EVE Online companion."
 
 // Credits, worded exactly as Nate wrote them.
-const creditsLine = "natemsz / Burzrujat  ·  (C) 2026 Synap6 - natems.dev"
+const creditsLine = "natemsz / Burzrujat  ·  © 2026 natemsz - natems.dev"
 
 const (
 	sourceBuild    = "build"
@@ -128,11 +128,12 @@ type answers struct {
 	madePostgres bool     // the installer made the postgres folder
 	madeDatabase bool     // the installer made the evesynapse database
 	deleteData   bool     // uninstall: the settings and database go too
+	moveTo       string   // a repair in this folder instead, with everything moved there first
 	notes        []string // what a repair or uninstall did, for the done screen
 
 	autostart    bool   // start EveSynapse at login, or at boot on Linux
 	startScript  string // macOS and Windows: the script that starts it
-	inStartMenu  bool   // Windows: the Start menu has an entry for it
+	hasLauncher  bool   // macOS and Windows: launcherPath starts it too
 	startWarning string // a service that would not start, for the done screen
 }
 
@@ -654,11 +655,6 @@ func presetInputs(a *answers, sourceFlag, sourceDirFlag string) error {
 		}
 		a.given["autostart"] = true
 	}
-	if v := os.Getenv("EVESYNAPSE_INSTALL_DIR"); v != "" {
-		if err := a.setInstallDir(v); err != nil {
-			return fmt.Errorf("EVESYNAPSE_INSTALL_DIR: %v", err)
-		}
-	}
 	return nil
 }
 
@@ -669,6 +665,7 @@ func main() {
 	repairFlag := flag.Bool("repair", false, "repair the EveSynapse on this machine")
 	uninstallFlag := flag.Bool("uninstall", false, "uninstall EveSynapse, and keep its settings and database")
 	deleteDataFlag := flag.Bool("delete-data", false, "with --uninstall, delete the settings and database too")
+	moveFlag := flag.Bool("move", false, "on macOS and Windows, move the EveSynapse on this machine to "+installDirVar+", or to the usual folder")
 	flag.Parse()
 
 	a := answers{dbLocal: true, autostart: true}
@@ -683,7 +680,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "installer: run this without sudo")
 		os.Exit(1)
 	}
-	if err := a.chooseAction(*repairFlag, *uninstallFlag, *deleteDataFlag); err != nil {
+	err := a.chooseAction(*repairFlag, *uninstallFlag, *deleteDataFlag, *moveFlag)
+	if v := os.Getenv(installDirVar); err == nil && v != "" && !*moveFlag {
+		err = a.setInstallDir(v)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "installer:", err)
 		os.Exit(1)
 	}

@@ -426,10 +426,10 @@ func TestStartMenuEntry(t *testing.T) {
 	if err := os.WriteFile(script, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := addStartMenuEntry(script); err != nil {
+	if err := addLauncher(&answers{}, script); err != nil {
 		t.Fatal(err)
 	}
-	entry, err := startMenuEntry()
+	entry, err := launcherPath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,10 +444,71 @@ func TestStartMenuEntry(t *testing.T) {
 	if !bytes.Contains(data, wide) {
 		t.Error("the shortcut lost the folder's name")
 	}
-	if err := removeStartMenuEntry(); err != nil {
+	if err := removeLauncher(); err != nil {
 		t.Fatal(err)
 	}
 	if isFile(entry) {
 		t.Error("the shortcut is still there")
+	}
+}
+
+// TestMacLauncher: the app opens the site at once when it answers, and
+// runs the start script first when it does not. Another app of the same
+// name is left alone.
+func TestMacLauncher(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the launcher is a shell script")
+	}
+	onStandInMac(t)
+	dir := filepath.Join(t.TempDir(), "Eve's $HOME & more")
+	tools := t.TempDir()
+	for path, body := range map[string]string{
+		filepath.Join(tools, "open"): "#!/bin/sh\necho \"open $1\" >> \"$RAN\"\n",
+		filepath.Join(tools, "curl"): "#!/bin/sh\ncase \"$*\" in *--retry*) exit 0 ;; esac\nexit $DOWN\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := filepath.Join(dir, startScriptName())
+	if err := addLauncher(&answers{}, script); err != nil {
+		t.Fatal(err)
+	}
+	app, err := launcherPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for down, want := range map[string]string{
+		"0": "open http://127.0.0.1:8080/\n",
+		"7": "open " + script + "\nopen http://127.0.0.1:8080/\n",
+	} {
+		ran := filepath.Join(t.TempDir(), "ran")
+		cmd := exec.Command(filepath.Join(app, "Contents", "MacOS", "EveSynapse"))
+		cmd.Env = append(os.Environ(), "PATH="+tools+":"+os.Getenv("PATH"), "RAN="+ran, "DOWN="+down)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("the launcher failed: %v (%s)", err, out)
+		}
+		if got, _ := os.ReadFile(ran); string(got) != want {
+			t.Errorf("with curl ending in %s it ran %q, want %q", down, got, want)
+		}
+	}
+	if err := removeLauncher(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(app); err == nil {
+		t.Error("the app is still there")
+	}
+	theirs := filepath.Join(app, "Contents", "Info.plist")
+	if err := os.MkdirAll(filepath.Dir(theirs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(theirs, []byte("<string>com.example.other</string>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := addLauncher(&answers{}, script); err == nil {
+		t.Error("it replaced another program's app")
+	}
+	if err := removeLauncher(); err != nil || !isFile(theirs) {
+		t.Errorf("another program's app is gone (error %v)", err)
 	}
 }
