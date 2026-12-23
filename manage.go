@@ -407,13 +407,13 @@ func postgresPID(dataDir string) (string, error) {
 
 // processName is the program a process runs, or "".
 func processName(pid string) string {
-	if _, err := strconv.Atoi(pid); err != nil {
+	if n, err := strconv.Atoi(pid); err != nil || n <= 0 {
 		return ""
 	}
 	if goos == "windows" {
 		out, _ := runCmd("tasklist", "/FI", "PID eq "+pid, "/FO", "CSV", "/NH")
 		name, _, _ := strings.Cut(strings.TrimPrefix(out, `"`), `"`)
-		return name
+		return strings.ToLower(name)
 	}
 	out, _ := runCmd("ps", "-p", pid, "-o", "comm=")
 	return filepath.Base(out)
@@ -896,8 +896,9 @@ func uninstallLocal(a *answers, next func(), note func(string)) error {
 	if _, err := restoreEnvName(env); err != nil {
 		return err
 	}
-	if a.deleteData && !a.hasOwnDatabase() {
-		// It is in a PostgreSQL that was here before.
+	if a.deleteData && !a.madePostgres {
+		// It is in a PostgreSQL that was here before. Otherwise it goes
+		// with the folder, and a server that answers is somebody else's.
 		if err := dropDatabase(a, note); err != nil {
 			return err
 		}
@@ -978,6 +979,9 @@ func finishUninstall(a *answers, note func(string)) error {
 			} else {
 				note("Your database is still in " + filepath.Join(postgresHome(a.installDir), "data") + ".")
 			}
+		} else if !isLinux() && a.madeThisDatabase(a.connection()) {
+			kept = true
+			note("Your database is still in the PostgreSQL that was on this machine before.")
 		}
 		if kept {
 			note("To use them again, run the installer again.")

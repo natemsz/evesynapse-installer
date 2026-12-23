@@ -194,6 +194,23 @@ func TestUninstallLeavesOthersDatabaseFolder(t *testing.T) {
 	}
 }
 
+// TestUninstallAsksNoOtherServer: with the installer's own data folder
+// gone, a PostgreSQL that answers is somebody else's. The stand-in
+// fails the test when a tool is run.
+func TestUninstallAsksNoOtherServer(t *testing.T) {
+	a := fakeInstall(t)
+	a.action, a.deleteData = actUninstall, true
+	if err := os.RemoveAll(filepath.Join(a.installDir, "postgres", "data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := uninstallLocal(a, func() {}, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if left := filesIn(t, a.installDir); !slices.Equal(left, []string{"my notes.txt"}) {
+		t.Errorf("it left %q", left)
+	}
+}
+
 // TestUninstallDeletesRenamedSettings: they hold secrets too.
 func TestUninstallDeletesRenamedSettings(t *testing.T) {
 	a := fakeInstall(t)
