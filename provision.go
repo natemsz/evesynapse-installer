@@ -646,7 +646,10 @@ func startLocalApp(a *answers, binPath string, line func(string)) error {
 	}
 	a.startScript = script
 	if !a.autostart {
-		removeLoginItem()
+		if err := removeLoginItem(); err != nil {
+			a.startWarning = "EveSynapse still starts at login: " + err.Error()
+			line(a.startWarning)
+		}
 		if err := startNow(a.installDir, script); err != nil {
 			return err
 		}
@@ -740,8 +743,27 @@ func isLocalDatabase(databaseURL string) bool {
 	return false
 }
 
-// loginTask is the Windows scheduled task that runs at logon.
-const loginTask = "EveSynapse"
+// runKey lists what Windows starts when this account signs in. A
+// scheduled task is no replacement: making one needs admin rights,
+// and by default it doesn't start on battery and is stopped when
+// the power cord is pulled and after three days.
+const runKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+
+// loginItem is the name of the entry under runKey, and of the
+// scheduled task that installer 1.0.4 and earlier made instead.
+const loginItem = "EveSynapse"
+
+// removeLoginTask takes away the scheduled task of an earlier
+// installer.
+func removeLoginTask() error {
+	if _, err := runCmd("schtasks", "/query", "/tn", loginItem); err != nil {
+		return nil // there is none
+	}
+	if out, err := runCmd("schtasks", "/delete", "/tn", loginItem, "/f"); err != nil {
+		return fmt.Errorf("the EveSynapse task in Task Scheduler could not be removed (%s)", out)
+	}
+	return nil
+}
 
 // launchAgentPath is the macOS login item's file.
 func launchAgentPath() (string, error) {
@@ -773,29 +795,33 @@ func addLoginItem(script, installDir string) error {
 		}
 		return nil
 	case "windows":
-		if out, err := runCmd("schtasks", "/create", "/tn", loginTask, "/tr", "\""+script+"\"", "/sc", "onlogon", "/rl", "limited", "/f"); err != nil {
-			return fmt.Errorf("the logon task was not created (%s)", out)
+		// A task that can't be removed only starts a second copy,
+		// which ends when it finds the address taken.
+		_ = removeLoginTask()
+		if out, err := runCmd("reg", "add", runKey, "/v", loginItem, "/t", "REG_SZ", "/d", "\""+script+"\"", "/f"); err != nil {
+			return fmt.Errorf("Windows did not accept the startup entry (%s)", out)
 		}
-		if out, err := runCmd("schtasks", "/run", "/tn", loginTask); err != nil {
-			return fmt.Errorf("the logon task did not start (%s)", out)
-		}
-		return nil
+		return startNow(installDir, script)
 	}
 	return fmt.Errorf("starting at login is not supported on %s", runtime.GOOS)
 }
 
 // removeLoginItem takes away the login item an earlier install
-// made. There is often none, so a failure means nothing.
-func removeLoginItem() {
+// made, if there is one.
+func removeLoginItem() error {
 	switch runtime.GOOS {
 	case "darwin":
 		if plist, err := launchAgentPath(); err == nil {
 			_, _ = runCmd("launchctl", "unload", plist)
-			_ = os.Remove(plist)
+			if err := os.Remove(plist); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 		}
 	case "windows":
-		_, _ = runCmd("schtasks", "/delete", "/tn", loginTask, "/f")
+		_, _ = runCmd("reg", "delete", runKey, "/v", loginItem, "/f")
+		return removeLoginTask()
 	}
+	return nil
 }
 
 // startNow runs the start script in the background, apart from the

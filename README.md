@@ -56,7 +56,8 @@ it fails partway and leaves you to finish it by hand.
   `.env`, starts the app and sets it to start at login
   (launchd).
 - **Windows** (amd64, arm64): the same, with the app set to
-  start at logon (scheduled task).
+  start at login (the account's startup apps, no admin rights
+  needed).
 
 Starting by itself is a question in the install, on by default.
 On macOS and Windows the installer writes a start script,

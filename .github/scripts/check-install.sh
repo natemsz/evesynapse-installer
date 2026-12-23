@@ -14,6 +14,7 @@ installer="$1"
 dir="$RUNNER_TEMP/EveSynapse check" # people's folders have spaces
 log="$RUNNER_TEMP/install.log"
 plist="$HOME/Library/LaunchAgents/app.evesynapse.plist"
+run_key='HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
 
 # The runner image sets these for its own PostgreSQL, and Git Bash
 # may set USER, which Windows itself does not.
@@ -62,14 +63,13 @@ wait_for_site() {
     sleep 2
   done
   show_logs
-  if [ "$RUNNER_OS" = Windows ]; then schtasks //query //tn EveSynapse //v //fo list || true; fi
+  if [ "$RUNNER_OS" = Windows ]; then reg query "$run_key" //v EveSynapse || true; fi
   echo "The site did not answer within three minutes."
   exit 1
 }
 
 stop_all() {
   if [ "$RUNNER_OS" = Windows ]; then
-    schtasks //end //tn EveSynapse > /dev/null 2>&1 || true
     taskkill //F //IM evesynapse.exe > /dev/null 2>&1 || true
   else
     launchctl unload "$plist" 2> /dev/null || true
@@ -80,7 +80,7 @@ stop_all() {
 
 has_login_item() {
   if [ "$RUNNER_OS" = Windows ]; then
-    schtasks //query //tn EveSynapse > /dev/null 2>&1
+    reg query "$run_key" //v EveSynapse > /dev/null 2>&1
   else
     [ -f "$plist" ]
   fi
@@ -95,7 +95,8 @@ stop_all
 
 echo "=== The login item, with everything stopped"
 if [ "$RUNNER_OS" = Windows ]; then
-  schtasks //run //tn EveSynapse
+  # What Windows does with the entry when someone signs in.
+  MSYS_NO_PATHCONV=1 powershell -NoProfile -Command "Start-Process cmd.exe -ArgumentList '/c', (Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').EveSynapse"
 else
   launchctl load "$plist"
 fi
