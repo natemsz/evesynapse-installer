@@ -32,6 +32,15 @@ type installStep struct {
 // and PostgreSQL itself, gets the binary, writes the settings
 // and starts the app, so the steps are the installer's own.
 func installStepsFor(a *answers) []installStep {
+	switch a.action {
+	case actUninstall:
+		return uninstallSteps(a)
+	case actRepair:
+		// The checks see to the database themselves.
+		install := *a
+		install.action, install.dbLocal = actInstall, false
+		return append([]installStep{{name: "Checking what needs repair"}}, installStepsFor(&install)...)
+	}
 	if !isLinux() {
 		steps := []installStep{{name: "Getting EveSynapse"}}
 		if a.dbLocal {
@@ -93,6 +102,23 @@ func runInstall(ctx context.Context, a *answers, cb installCallbacks) (string, e
 	step := func(done int) {
 		if cb.Step != nil {
 			cb.Step(done)
+		}
+	}
+
+	switch {
+	case a.action == actUninstall:
+		err := runUninstall(a, step, log)
+		return out.String(), err
+	case a.action == actRepair:
+		if err := repairFirst(ctx, a, log); err != nil {
+			return out.String(), err
+		}
+		step(1)
+		all := step
+		steps, step = steps[1:], func(done int) { all(done + 1) }
+	case a.installed:
+		if _, err := restoreEnvName(a.envPath()); err != nil {
+			return out.String(), err
 		}
 	}
 
@@ -160,7 +186,9 @@ func runInstallLinux(ctx context.Context, a *answers, steps []installStep, step 
 			}
 		}
 		// A restart also applies a new build and new settings to a
-		// service that was already running.
+		// service that was already running. One that failed too
+		// often has to be forgiven first.
+		_, _ = runCmd("systemctl", "reset-failed", "evesynapse")
 		if out, err := runCmd("systemctl", "restart", "evesynapse"); err != nil {
 			log("Warning: EveSynapse did not start (" + strings.TrimSpace(out) + "). See: journalctl -u evesynapse")
 			a.startWarning = "EveSynapse did not start; see: journalctl -u evesynapse"
@@ -325,6 +353,11 @@ func runSetupScript(ctx context.Context, script string, args, env []string, step
 func runInstallLocal(ctx context.Context, a *answers, steps []installStep, step func(int), line, log func(string)) error {
 	done := 0
 	binPath := ""
+	if a.installed {
+		if err := stopLocalApp(a); err != nil {
+			return err
+		}
+	}
 	if a.source == sourceDownload {
 		dst := filepath.Join(a.installDir, exeName())
 		if err := copyFile(a.downloadedBinary, dst, 0o755); err != nil {
@@ -370,6 +403,13 @@ func runInstallLocal(ctx context.Context, a *answers, steps []installStep, step 
 	done++
 	step(done)
 
+	rec := installRecord{Dir: a.installDir, Autostart: a.autostart}
+	if a.source == sourceBuild {
+		rec.SourceDir = a.sourceDir
+	}
+	if err := writeRecord(rec); err != nil {
+		log("The install folder could not be remembered: " + err.Error())
+	}
 	if err := startLocalApp(ctx, a, binPath, log); err != nil {
 		return fmt.Errorf("could not start EveSynapse: %v", err)
 	}
@@ -437,7 +477,9 @@ func writeLocalEnv(a *answers, binPath string) error {
 	return updateEnvFile(envPath, edits)
 }
 
-// copyFile copies src to dst with the given mode.
+// copyFile copies src to dst with the given mode. The copy gets its
+// name only when it is whole, and is a new file: macOS ends a program
+// whose file was written over.
 func copyFile(src, dst string, perm os.FileMode) error {
 	data, err := os.ReadFile(src)
 	if err != nil {
@@ -446,7 +488,15 @@ func copyFile(src, dst string, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(dst, data, perm)
+	tmp := dst + ".new"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // exeName is the binary's file name on this platform.

@@ -1,20 +1,33 @@
 #!/usr/bin/env bash
 # check-install.sh <installer>
 #
-# Installs EveSynapse on this machine the way a person would: into
-# a new folder, with every default taken, with the PostgreSQL the
-# installer fetches. Passes when the site answers. Then it stops
-# everything, PostgreSQL too, and expects the site back:
+# Installs EveSynapse on this machine the way a person would, with
+# every default taken, and expects the site to answer:
+#   - after a new install
 #   - from the login item alone, as after a restart
-#   - from a second install over the same folder, with starting at
-#     login turned off, which also has to remove the login item
+#   - after a repair of an install with files lost and renamed
+#   - after another install over the running one, with starting by
+#     itself turned off
+#   - after an uninstall that keeps the data, and one more install
+# Last it uninstalls everything, and expects only a file of the
+# person's own to be left.
+#
+# On Linux it has to run as root.
 set -euo pipefail
 
 installer="$1"
-dir="$RUNNER_TEMP/EveSynapse & 100% check" # people name folders like this
 log="$RUNNER_TEMP/install.log"
 plist="$HOME/Library/LaunchAgents/app.evesynapse.plist"
 run_key='HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
+unit=/etc/systemd/system/evesynapse.service
+exe=""
+if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+if [ "$RUNNER_OS" = Linux ]; then
+  dir=/opt/evesynapse
+else
+  dir="$RUNNER_TEMP/EveSynapse & 100% check" # people name folders like this
+  mkdir -p "$dir"
+fi
 
 # The runner image sets these for its own PostgreSQL, and Git Bash
 # may set USER, which Windows itself does not.
@@ -24,88 +37,144 @@ if [ "$RUNNER_OS" = Windows ]; then unset USER; fi
 export EVESYNAPSE_SOURCE=download
 export EVESYNAPSE_EVE_CLIENT_ID= EVESYNAPSE_EVE_CLIENT_SECRET= EVESYNAPSE_ESI_CONTACT=
 
-# show_logs prints what each part said, for a failed run.
-show_logs() {
+fail() {
   for f in "$log" "$dir/postgres/pg_ctl.log" "$dir/postgres/postgres.log" "$dir/evesynapse.log"; do
-    if [ -f "$f" ]; then echo "--- $f"; tail -n 40 "$f"; fi
+    if [ -f "$f" ]; then echo "--- $f"; tr '\r' '\n' < "$f" | grep -v -E '^ *[0-9]+%$' | tail -n 40; fi
   done
+  if [ "$RUNNER_OS" = Linux ]; then journalctl -u evesynapse -n 40 --no-pager || true; fi
+  ls -la "$dir" || true
+  echo "FAILED: $1"
+  exit 1
 }
 
-# install_app runs the installer, and fails when it has not ended
-# in ten minutes: a hung install must say so, not time out quietly.
-install_app() {
-  (cd "$dir" && exec "$installer" > "$log" 2>&1 < /dev/null) &
+# run_installer fails when the installer has not ended in ten
+# minutes: a hung install must say so, not time out quietly.
+run_installer() {
+  local from="$dir"
+  if [ "$RUNNER_OS" = Linux ]; then from="$RUNNER_TEMP"; fi
+  (cd "$from" && exec "$installer" "$@" > "$log" 2>&1 < /dev/null) &
   local pid=$!
   for _ in $(seq 600); do
     kill -0 "$pid" 2> /dev/null || break
     sleep 1
   done
-  if kill -0 "$pid" 2> /dev/null; then
-    show_logs
-    echo "The installer was still running after ten minutes."
-    exit 1
-  fi
-  if ! wait "$pid"; then
-    show_logs
-    echo "The installer failed."
-    exit 1
-  fi
-  cat "$log"
+  if kill -0 "$pid" 2> /dev/null; then fail "The installer was still running after ten minutes."; fi
+  if ! wait "$pid"; then fail "The installer stopped with an error."; fi
+  tr '\r' '\n' < "$log" | grep -v -E '^ *[0-9]+%$' | sed -n '/^\[1\//,$p'
 }
 
+site_answers() { curl -fsS -m 5 http://127.0.0.1:8080/healthz > /dev/null 2>&1; }
+
 wait_for_site() {
-  for _ in $(seq 90); do
-    if curl -fsS -m 5 http://127.0.0.1:8080/healthz 2> /dev/null; then
-      echo
-      echo "The site answers."
-      return
-    fi
+  for _ in $(seq 60); do
+    if site_answers; then echo "The site answers."; return; fi
     sleep 2
   done
-  show_logs
-  if [ "$RUNNER_OS" = Windows ]; then reg query "$run_key" //v EveSynapse || true; fi
-  echo "The site did not answer within three minutes."
-  exit 1
+  fail "The site did not answer within two minutes."
 }
 
 stop_all() {
-  if [ "$RUNNER_OS" = Windows ]; then
-    taskkill //F //IM evesynapse.exe > /dev/null 2>&1 || true
-  else
-    launchctl unload "$plist" 2> /dev/null || true
-    pkill -x evesynapse || true
-  fi
+  case "$RUNNER_OS" in
+    Linux)
+      systemctl stop evesynapse postgresql
+      return ;;
+    Windows) taskkill //F //IM evesynapse.exe > /dev/null 2>&1 || true ;;
+    macOS)
+      launchctl unload "$plist" 2> /dev/null || true
+      pkill -x evesynapse || true ;;
+  esac
   "$dir/postgres/pgsql/bin/pg_ctl" -D "$dir/postgres/data" -m fast stop
 }
 
 has_login_item() {
-  if [ "$RUNNER_OS" = Windows ]; then
-    reg query "$run_key" //v EveSynapse > /dev/null 2>&1
-  else
-    [ -f "$plist" ]
-  fi
+  case "$RUNNER_OS" in
+    Linux) [ "$(systemctl is-enabled evesynapse 2> /dev/null)" = enabled ] ;;
+    Windows) reg query "$run_key" //v EveSynapse > /dev/null 2>&1 ;;
+    macOS) [ -f "$plist" ] ;;
+  esac
 }
 
-mkdir -p "$dir"
+start_from_login_item() {
+  case "$RUNNER_OS" in
+    Linux) systemctl start postgresql evesynapse ;;
+    # What Windows does with the entry when someone signs in.
+    Windows) MSYS_NO_PATHCONV=1 powershell -NoProfile -Command "(New-Object -ComObject WScript.Shell).Run((Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').EveSynapse)" ;;
+    macOS) launchctl load "$plist" ;;
+  esac
+}
+
+token_key() { grep '^TOKEN_ENCRYPTION_KEY=' "$dir/.env"; }
+
+# damage does what people do by accident, all at once.
+damage() {
+  if [ "$RUNNER_OS" = Linux ]; then
+    su postgres -c "psql -qc \"ALTER ROLE evesynapse PASSWORD 'not the one in the settings'\""
+  fi
+  stop_all
+  rm "$dir/evesynapse$exe"
+  sed -i.bak 's/^EVE_CALLBACK_URL=/EVE_CALLBACK_ULR=/' "$dir/.env"
+  rm "$dir/.env.bak"
+  mv "$dir/.env" "$dir/.env.txt"
+  case "$RUNNER_OS" in
+    Linux)
+      rm "$unit"
+      systemctl daemon-reload
+      userdel evesynapse
+      chmod 700 "$dir" ;;
+    Windows)
+      reg delete "$run_key" //v EveSynapse //f > /dev/null
+      rm "$dir/postgres/pgsql/bin/psql.exe"
+      MSYS_NO_PATHCONV=1 icacls "$(cygpath -w "$dir/.env.txt")" /inheritance:r > /dev/null
+      MSYS_NO_PATHCONV=1 attrib +R "$(cygpath -w "$dir/start-evesynapse.cmd")" ;;
+    macOS)
+      rm "$plist" "$dir/postgres/pgsql/bin/psql"
+      chmod 000 "$dir/.env.txt"
+      chmod 755 "$dir/postgres/data" ;;
+  esac
+}
+
 echo "=== A new install"
-install_app
+run_installer
 wait_for_site
-if ! has_login_item; then echo "There is no login item."; exit 1; fi
+has_login_item || fail "There is no login item."
 stop_all
 
 echo "=== The login item, with everything stopped"
-if [ "$RUNNER_OS" = Windows ]; then
-  # What Windows does with the entry when someone signs in.
-  MSYS_NO_PATHCONV=1 powershell -NoProfile -Command "(New-Object -ComObject WScript.Shell).Run((Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').EveSynapse)"
-else
-  launchctl load "$plist"
-fi
+start_from_login_item
 wait_for_site
-stop_all
 
-echo "=== The same folder again, not starting at login"
-export EVESYNAPSE_AUTOSTART=off
-install_app
+echo "=== A repair"
+key="$(token_key)"
+damage
+run_installer --repair
 wait_for_site
-if has_login_item; then echo "The login item is still there."; exit 1; fi
-stop_all
+[ "$(token_key)" = "$key" ] || fail "The repair lost the token key."
+grep -q '^EVE_CALLBACK_URL=' "$dir/.env" || fail "The misspelled setting is still misspelled."
+has_login_item || fail "The repair did not bring the login item back."
+
+echo "=== Another install over the running one, not starting by itself"
+EVESYNAPSE_AUTOSTART=off run_installer
+wait_for_site
+if has_login_item; then fail "The login item is still there."; fi
+
+echo "=== An uninstall that keeps the data"
+echo "mine" > "$dir/my notes.txt"
+run_installer --uninstall
+if site_answers; then fail "The site still answers."; fi
+[ ! -e "$dir/evesynapse$exe" ] || fail "The program is still there."
+[ "$(token_key)" = "$key" ] || fail "The settings are gone."
+EVESYNAPSE_AUTOSTART=on run_installer
+wait_for_site
+[ "$(token_key)" = "$key" ] || fail "The new install did not take the old settings."
+
+echo "=== An uninstall that deletes the data"
+run_installer --uninstall --delete-data
+if site_answers; then fail "The site still answers."; fi
+if has_login_item; then fail "The login item is still there."; fi
+[ "$(ls -A "$dir")" = "my notes.txt" ] || fail "More is left than the person's own file."
+if [ "$RUNNER_OS" = Linux ]; then
+  if id evesynapse > /dev/null 2>&1; then fail "The evesynapse account is still there."; fi
+  if [ -e "$unit" ]; then fail "The service is still there."; fi
+  if su postgres -c "psql -lqtA" | grep -q '^evesynapse|'; then fail "The database is still there."; fi
+fi
+echo "Everything passed."

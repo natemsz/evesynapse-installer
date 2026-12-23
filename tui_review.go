@@ -258,17 +258,8 @@ func (m model) startInstall() (tea.Model, tea.Cmd) {
 		m.notice = "Fix this first: " + blockers[0]
 		return m, nil
 	}
-	if m.dryRun {
-		m.quitting = true
-		return m, tea.Quit
-	}
-	m.stage = stageInstall
-	m.step = 0
-	if m.a.source == sourceDownload {
-		m.step = 1
-	}
-	m.totalSteps = len(installStepsFor(m.a))
-	return m.runInstall()
+	cmd := m.launch()
+	return m, cmd
 }
 
 // openEditor opens the edit screen of one setting. A secret starts

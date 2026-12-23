@@ -86,9 +86,23 @@ func plainRun(a *answers, dryRun bool) {
 	}
 	fmt.Println()
 
-	if err := plainPrompts(a, r, dryRun); err != nil {
+	if err := plainManage(a, r); err != nil {
 		fmt.Fprintln(os.Stderr, "installer:", err)
 		os.Exit(1)
+	}
+	if a.action != actUninstall {
+		if err := plainPrompts(a, r, dryRun); err != nil {
+			fmt.Fprintln(os.Stderr, "installer:", err)
+			os.Exit(1)
+		}
+	}
+	if a.action != actInstall {
+		if dryRun {
+			fmt.Println("Dry run: nothing will be changed.")
+			return
+		}
+		plainExecute(a)
+		return
 	}
 
 	// Review.
@@ -123,7 +137,52 @@ func plainRun(a *answers, dryRun bool) {
 		return
 	}
 
-	// Install, with a text progress line per step.
+	plainExecute(a)
+}
+
+// plainManage asks what to do with the EveSynapse that is here, when
+// no flag said so.
+func plainManage(a *answers, r *bufio.Reader) error {
+	if !a.installed || a.given["action"] {
+		return nil
+	}
+	for {
+		choice, err := askChoice(r, a.manageQuestion()+" What would you like to do?", manageOptions(), 0)
+		if err != nil {
+			return err
+		}
+		switch action(choice) {
+		case actInstall:
+			return nil
+		case actRepair:
+			a.prepareRepair()
+			return nil
+		}
+		choice, err = askChoice(r, "Uninstall EveSynapse?", uninstallOptions(), 0)
+		if err != nil {
+			return err
+		}
+		if choice == 2 {
+			continue
+		}
+		if choice == 1 {
+			sure, err := askYesNo(r, deleteWarning+" Go ahead?", false)
+			if err != nil {
+				return err
+			}
+			if !sure {
+				continue
+			}
+			a.deleteData = true
+		}
+		a.action = actUninstall
+		return nil
+	}
+}
+
+// plainExecute does what was asked, with a text progress line per
+// step.
+func plainExecute(a *answers) {
 	steps := installStepsFor(a)
 	cb := installCallbacks{
 		Step: func(done int) {
@@ -142,7 +201,7 @@ func plainRun(a *answers, dryRun bool) {
 		os.Exit(1)
 	}
 	fmt.Println()
-	fmt.Println("Done. EveSynapse is at " + a.siteURL() + ".")
+	fmt.Println(a.doneTitle())
 	plainDoneNotes(a)
 }
 
@@ -156,6 +215,15 @@ func stepName(steps []installStep, i int) string {
 
 // plainDoneNotes prints the next steps after a plain install.
 func plainDoneNotes(a *answers) {
+	if a.action != actInstall {
+		for _, n := range a.managedNotes() {
+			fmt.Println("  " + n)
+		}
+		if a.startWarning != "" {
+			fmt.Println("  Warning: " + a.startWarning)
+		}
+		return
+	}
 	if isLinux() {
 		fmt.Println("  Settings: /opt/evesynapse/.env")
 		fmt.Println("  Check the service: sudo systemctl status evesynapse")
@@ -397,7 +465,11 @@ func plainPrompts(a *answers, r *bufio.Reader, dryRun bool) error {
 
 	// Starting by itself.
 	if !a.given["autostart"] {
-		choice, err := askChoice(r, autostartQuestion, autostartOptions(), 0)
+		def := 0
+		if !a.autostart {
+			def = 1
+		}
+		choice, err := askChoice(r, autostartQuestion, autostartOptions(), def)
 		if err != nil {
 			return err
 		}

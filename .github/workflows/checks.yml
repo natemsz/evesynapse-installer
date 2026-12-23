@@ -1,6 +1,5 @@
 # The installer's checks, on GitHub's own machines: the tests, and
-# a real install on Windows and macOS. The Linux install is
-# setup.sh and has no check here yet.
+# a real install, repair and uninstall on Linux, Windows and macOS.
 #
 # Each job reports its result to Forgejo as a commit status, so the
 # verdict shows on the commit where the work is reviewed. That
@@ -70,6 +69,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { name: linux, os: ubuntu-latest }
           - { name: windows, os: windows-latest }
           - { name: windows-arm, os: windows-11-arm }
           - { name: mac, os: macos-latest }
@@ -93,8 +93,11 @@ jobs:
         run: |
           mkdir -p dist
           CGO_ENABLED=0 go build -o "dist/evesynapse-installer$(go env GOEXE)" .
-      - name: Install EveSynapse
-        run: .github/scripts/check-install.sh "$PWD/dist/evesynapse-installer$(go env GOEXE)"
+      - name: Install, repair and uninstall EveSynapse
+        run: |
+          as_root=()
+          if [ "$RUNNER_OS" = Linux ]; then as_root=(sudo -E); fi
+          "${as_root[@]}" .github/scripts/check-install.sh "$PWD/dist/evesynapse-installer$(go env GOEXE)"
       - name: Report the result to Forgejo
         if: always()
         continue-on-error: true

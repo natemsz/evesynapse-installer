@@ -485,19 +485,8 @@ func ensurePostgres(ctx context.Context, a *answers, line func(string)) (string,
 	if err != nil {
 		return "", fmt.Errorf("could not make a database password: %v", err)
 	}
-	// The superuser is "postgres" on a server this installer
-	// started, and on most packaged installs; a PostgreSQL the
-	// operator installed another way may use their own login
-	// as the superuser instead, so that is the fallback.
-	// Windows names the login in USERNAME, not USER.
-	superusers := []string{"postgres"}
-	for _, name := range []string{"USER", "USERNAME"} {
-		if u := os.Getenv(name); u != "" && !slices.Contains(superusers, u) {
-			superusers = append(superusers, u)
-		}
-	}
 	var lastErr error
-	for _, su := range superusers {
+	for _, su := range localSuperusers() {
 		url, err := createLocalDB(binDir, su, password)
 		if err == nil {
 			return url, nil
@@ -505,6 +494,21 @@ func ensurePostgres(ctx context.Context, a *answers, line func(string)) (string,
 		lastErr = err
 	}
 	return "", lastErr
+}
+
+// localSuperusers are the names to try as the local server's
+// superuser. It is "postgres" on a server this installer started,
+// and on most packaged installs; a PostgreSQL the operator
+// installed another way may use their own login instead. Windows
+// names the login in USERNAME, not USER.
+func localSuperusers() []string {
+	superusers := []string{"postgres"}
+	for _, name := range []string{"USER", "USERNAME"} {
+		if u := os.Getenv(name); u != "" && !slices.Contains(superusers, u) {
+			superusers = append(superusers, u)
+		}
+	}
+	return superusers
 }
 
 // createLocalDB creates the evesynapse role and database in
