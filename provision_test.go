@@ -116,9 +116,11 @@ func TestPlatformNames(t *testing.T) {
 }
 
 func TestPackageManager(t *testing.T) {
-	// This machine is Ubuntu, so apt is the answer; the test
-	// pins that the detection names a real manager, not that
-	// it names a particular one on every machine.
+	if !isLinux() {
+		t.Skip("only the Linux install uses a package manager")
+	}
+	// The test pins that the detection names a real manager, not
+	// that it names a particular one on every machine.
 	pm := packageManager()
 	switch pm {
 	case "apt", "dnf", "pacman", "zypper":
@@ -210,7 +212,7 @@ func TestFindPostgresBin(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tool := range []string{"initdb", "pg_ctl", "psql"} {
-		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		if err := os.WriteFile(pgBin(bin, tool), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -227,7 +229,7 @@ func TestFindPostgresBin(t *testing.T) {
 	if err := os.MkdirAll(bin2, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin2, "initdb"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.WriteFile(pgBin(bin2, "initdb"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	got, err = findPostgresBin(dir2)
