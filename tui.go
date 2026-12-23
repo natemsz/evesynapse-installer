@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,7 +28,10 @@ var (
 type stage int
 
 const (
-	stageSource stage = iota
+	stageManage stage = iota // what to do with the EveSynapse here
+	stageUninstall
+	stageDeleteData
+	stageSource
 	stageSourceDir
 	stageDownload
 	stageDB
@@ -96,6 +100,9 @@ type model struct {
 	// returnToReview is set when a prompt was entered from the
 	// review screen: finishing it goes back to the review.
 	returnToReview bool
+	// preset is which answers came with the command, before a
+	// repair fills in the others.
+	preset map[string]bool
 }
 
 func newModel(a *answers, dryRun bool) model {
@@ -104,7 +111,7 @@ func newModel(a *answers, dryRun bool) model {
 	filter := textinput.New()
 	filter.Prompt = "/ "
 	filter.Placeholder = "filter settings"
-	return model{a: a, dryRun: dryRun, bar: bar, choice: 0, filter: filter}
+	return model{a: a, dryRun: dryRun, bar: bar, choice: 0, filter: filter, preset: a.given}
 }
 
 func (m model) Init() tea.Cmd {
@@ -129,6 +136,9 @@ type startMsg struct{}
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case startMsg:
+		if m.a.action == actUninstall {
+			return m, m.enterStage(stageUninstall)
+		}
 		return m, m.advanceFrom(stageSource - 1) // start at the first stage
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -230,6 +240,8 @@ func (m *model) isPromptStage() bool {
 func (m *model) needsStage(s stage) bool {
 	a := m.a
 	switch s {
+	case stageManage:
+		return a.installed && !a.given["action"]
 	case stageSource:
 		return !a.given["source"]
 	case stageSourceDir:
@@ -266,7 +278,7 @@ func (m *model) needsStage(s stage) bool {
 // stageOrder is the prompt order. The review is not in it: it
 // is where the prompts end, reached by advanceFrom's fallthrough.
 var stageOrder = []stage{
-	stageSource, stageSourceDir, stageDownload, stageDB, stageDBURL,
+	stageManage, stageSource, stageSourceDir, stageDownload, stageDB, stageDBURL,
 	stageClientID, stageClientSecret, stageCallback, stageContact,
 	stageAutostart,
 }
@@ -291,6 +303,9 @@ func (m *model) advanceFrom(s stage) tea.Cmd {
 			return m.enterStage(stageOrder[i])
 		}
 	}
+	if m.a.action == actRepair {
+		return m.launch()
+	}
 	return m.enterReview()
 }
 
@@ -301,6 +316,8 @@ func (m *model) enterStage(s stage) tea.Cmd {
 	m.errMsg = ""
 	a := m.a
 	switch s {
+	case stageManage, stageUninstall, stageDeleteData:
+		m.choice = 0
 	case stageSource:
 		// Default to building when a checkout is here,
 		// downloading when it is not.
@@ -374,6 +391,47 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch m.stage {
+	case stageManage:
+		if !m.pick(msg, len(manageOptions())) {
+			return m, nil
+		}
+		m.a.given = maps.Clone(m.preset)
+		switch action(m.choice) {
+		case actInstall:
+			m.a.action = actInstall
+		case actRepair:
+			m.a.prepareRepair()
+		case actUninstall:
+			return m, m.enterStage(stageUninstall)
+		}
+		return m, m.advanceFrom(stageManage)
+
+	case stageUninstall:
+		if !m.pick(msg, len(uninstallOptions())) {
+			return m, nil
+		}
+		switch {
+		case m.choice == 1:
+			return m, m.enterStage(stageDeleteData)
+		case m.choice == 2 && m.preset["action"]:
+			m.quitting = true
+			return m, tea.Quit
+		case m.choice == 2:
+			return m, m.enterStage(stageManage)
+		}
+		m.a.action, m.a.deleteData = actUninstall, false
+		return m, m.launch()
+
+	case stageDeleteData:
+		if !m.pick(msg, 2) {
+			return m, nil
+		}
+		if m.choice == 0 {
+			return m, m.enterStage(stageUninstall)
+		}
+		m.a.action, m.a.deleteData = actUninstall, true
+		return m, m.launch()
+
 	case stageSource:
 		switch msg.String() {
 		case "up", "k":
@@ -528,6 +586,20 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// pick moves the selection among n options, and reports whether
+// Enter chose one.
+func (m *model) pick(msg tea.KeyMsg, n int) bool {
+	switch msg.String() {
+	case "up", "k":
+		m.choice = max(0, m.choice-1)
+	case "down", "j":
+		m.choice = min(n-1, m.choice+1)
+	case "enter":
+		return true
+	}
+	return false
+}
+
 // startPrompt opens a text prompt for one value.
 func (m *model) startPrompt(s stage, placeholder, value string, masked bool) {
 	m.stage = s
@@ -598,10 +670,20 @@ func (m model) waitDownload() tea.Msg {
 	return msg
 }
 
-// runInstall starts the install in the background, sending a
-// stepMsg for every step that completes and an installDoneMsg
-// when it finishes.
-func (m model) runInstall() (tea.Model, tea.Cmd) {
+// launch starts the install, repair or uninstall in the
+// background, sending a stepMsg for every step that completes and
+// an installDoneMsg when it finishes. A dry run ends here.
+func (m *model) launch() tea.Cmd {
+	if m.dryRun {
+		m.quitting = true
+		return tea.Quit
+	}
+	m.stage = stageInstall
+	m.step = 0
+	if m.a.action == actInstall && m.a.source == sourceDownload {
+		m.step = 1
+	}
+	m.totalSteps = len(installStepsFor(m.a))
 	ch := make(chan tea.Msg, 16)
 	a := m.a
 	go func() {
@@ -615,7 +697,7 @@ func (m model) runInstall() (tea.Model, tea.Cmd) {
 		ch <- installDoneMsg{err: err, output: out}
 	}()
 	m.installCh = ch
-	return m, m.waitInstall
+	return m.waitInstall
 }
 
 // waitInstall blocks until the installer goroutine sends the
@@ -698,6 +780,15 @@ const (
 func (m model) stageBody(h int) string {
 	var b strings.Builder
 	switch m.stage {
+	case stageManage:
+		return m.promptBody("What would you like to do?", []string{m.a.manageQuestion()}, m.choiceBlock(manageOptions()), choiceHint)
+
+	case stageUninstall:
+		return m.promptBody("Uninstall EveSynapse?", []string{m.a.manageQuestion()}, m.choiceBlock(uninstallOptions()), choiceHint)
+
+	case stageDeleteData:
+		return m.promptBody("Delete your settings and database?", []string{deleteWarning}, m.choiceBlock([]string{"Go back", "Delete them and uninstall"}), choiceHint)
+
 	case stageSource:
 		return m.promptBody("How should EveSynapse be installed?", nil, m.choiceBlock([]string{
 			"Build from a checkout on this machine",
@@ -799,7 +890,7 @@ func (m model) stageBody(h int) string {
 		return m.promptBody(s.Key, help, m.input.View(), hint)
 
 	case stageInstall:
-		b.WriteString(titleStyle.Render("Installing EveSynapse...") + "\n\n")
+		b.WriteString(titleStyle.Render(m.a.doing()) + "\n\n")
 		for i, st := range installStepsFor(m.a) {
 			switch {
 			case i < m.step:
@@ -815,13 +906,13 @@ func (m model) stageBody(h int) string {
 		return b.String()
 
 	case stageDone:
-		b.WriteString(titleStyle.Render("Done. EveSynapse is at "+m.a.siteURL()+".") + "\n\n")
+		b.WriteString(titleStyle.Render(m.a.doneTitle()) + "\n\n")
 		b.WriteString(m.doneNotes())
 		b.WriteString("\n" + mutedStyle.Render("Press Enter to finish."))
 		return b.String()
 
 	case stageFailed:
-		b.WriteString(errStyle.Render("The install stopped at: "+m.failedAt) + "\n\n")
+		b.WriteString(errStyle.Render("The "+m.a.verb()+" stopped at: "+m.failedAt) + "\n\n")
 		used := 0
 		if m.failErr != nil {
 			why := lipgloss.NewStyle().Width(m.bodyWidth()).Render(m.failErr.Error())
@@ -847,6 +938,16 @@ func (m model) barView() string {
 func (m *model) doneNotes() string {
 	var b strings.Builder
 	a := m.a
+	if a.action != actInstall {
+		wrap := lipgloss.NewStyle().Width(m.bodyWidth() - 2).MarginLeft(2)
+		for _, n := range a.managedNotes() {
+			b.WriteString(wrap.Render(n) + "\n")
+		}
+		if a.startWarning != "" {
+			b.WriteString(wrap.Render(errStyle.Render("Warning: "+a.startWarning)) + "\n")
+		}
+		return b.String()
+	}
 	if isLinux() {
 		b.WriteString("  Settings: /opt/evesynapse/.env\n")
 		b.WriteString("  Check the service: sudo systemctl status evesynapse\n")
@@ -895,10 +996,10 @@ func runTUI(a *answers, dryRun bool) {
 	if m, ok := final.(model); ok {
 		switch m.stage {
 		case stageDone:
-			fmt.Println("Done. EveSynapse is at " + a.siteURL() + ".")
+			fmt.Println(a.doneTitle())
 			plainDoneNotes(a)
 		case stageFailed:
-			fmt.Fprintln(os.Stderr, "The install stopped at: "+m.failedAt)
+			fmt.Fprintln(os.Stderr, "The "+a.verb()+" stopped at: "+m.failedAt)
 			if m.failErr != nil {
 				fmt.Fprintln(os.Stderr, m.failErr)
 			}

@@ -65,6 +65,30 @@ On macOS and Windows the installer writes a start script,
 PostgreSQL it set up and then the app. The login item runs that
 script; with the option off, run it yourself.
 
+## Repairing and uninstalling
+
+Run the installer again. When it finds EveSynapse it asks whether
+to update, repair or uninstall it. On macOS and Windows it
+remembers the install folder, so it can be run from anywhere.
+
+A repair (`--repair`) keeps your settings and data. It puts back:
+
+- the program, the start script, the service or login item, and
+  the PostgreSQL files the installer downloaded
+- a settings file renamed to `.env.txt` or saved in the wrong
+  encoding, and settings with a misspelled name. The file as it
+  was is kept beside it, named `.env.before-repair-` and the time
+- file permissions
+- the app's sign-in to the database the installer made
+
+It lists what it changed, and the settings it can't fix itself.
+
+An uninstall (`--uninstall`) keeps your settings and database for
+a later install. `--uninstall --delete-data` deletes them too.
+Only files the installer or the app made are removed, and only a
+database the installer made. On Linux PostgreSQL itself stays
+installed.
+
 The app listens on 127.0.0.1:8080. Your reverse proxy is yours
 to arrange: point Ferron, Caddy, nginx, or a Cloudflare Tunnel
 at 127.0.0.1:8080 to reach it from the internet.

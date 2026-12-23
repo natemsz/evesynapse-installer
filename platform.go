@@ -14,8 +14,12 @@ import (
 	"strings"
 )
 
+// goos is the system the installer works on. A test sets it to run
+// another system's steps on a stand-in folder.
+var goos = runtime.GOOS
+
 // isLinux reports whether the installer is running on Linux.
-func isLinux() bool { return runtime.GOOS == "linux" }
+func isLinux() bool { return goos == "linux" }
 
 // targetArch is the CPU kind the release ships for this machine:
 // amd64 or arm64, the two the release publishes.
@@ -127,7 +131,10 @@ func commandAvailable(name string) bool {
 // runCmd runs name with args, returning its combined output and
 // error. It is the shared helper for the install steps that shell
 // out (systemctl, package installs).
-func runCmd(name string, args ...string) (string, error) {
+//
+// It is a variable so that tests can keep it from touching the
+// machine they run on.
+var runCmd = func(name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err

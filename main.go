@@ -37,6 +37,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -120,6 +121,14 @@ type answers struct {
 	// skipped. A value the installer detected or defaulted
 	// does not count: the operator still sees that prompt.
 	given map[string]bool
+
+	action       action   // install or update, repair, uninstall
+	installed    bool     // there is an EveSynapse here already
+	builtFrom    string   // the checkout an install here was built from
+	madePostgres bool     // the installer made the postgres folder
+	madeDatabase bool     // the installer made the evesynapse database
+	deleteData   bool     // uninstall: the settings and database go too
+	notes        []string // what a repair or uninstall did, for the done screen
 
 	autostart    bool   // start EveSynapse at login, or at boot on Linux
 	startScript  string // macOS and Windows: the script that starts it
@@ -214,9 +223,12 @@ func (a *answers) detectExisting() {
 	}
 	a.hasLocalPG = commandAvailable("psql") || serviceActive("postgresql")
 
-	envPath := "/opt/evesynapse/.env"
-	if !isLinux() {
-		envPath = filepath.Join(a.installDir, ".env")
+	a.findInstall()
+	envPath := a.envPath()
+	if !isFile(envPath) {
+		if wrong := findMisnamedEnv(filepath.Dir(envPath)); wrong != "" {
+			envPath = wrong
+		}
 	}
 	a.existingEnv = map[string]string{}
 	if a.edits == nil {
@@ -634,6 +646,9 @@ func main() {
 	dryRun := flag.Bool("dry-run", false, "run the prompts and review, then stop before installing")
 	sourceFlag := flag.String("source", "", "install source: build or download")
 	sourceDirFlag := flag.String("source-dir", "", "source folder for --source=build")
+	repairFlag := flag.Bool("repair", false, "repair the EveSynapse on this machine")
+	uninstallFlag := flag.Bool("uninstall", false, "uninstall EveSynapse, and keep its settings and database")
+	deleteDataFlag := flag.Bool("delete-data", false, "with --uninstall, delete the settings and database too")
 	flag.Parse()
 
 	a := answers{dbLocal: true, autostart: true}
@@ -642,12 +657,25 @@ func main() {
 		fmt.Fprintln(os.Stderr, "installer:", err)
 		os.Exit(1)
 	}
-	// Up front, before the prompts: can this machine be
-	// provisioned at all? A machine that cannot be is told so
-	// plainly and the installer stops here.
-	if err := checkProvisioning(context.Background(), &a); err != nil {
+	if runtime.GOOS == "darwin" && os.Geteuid() == 0 {
+		// PostgreSQL won't run as root, and the files would belong
+		// to root from then on.
+		fmt.Fprintln(os.Stderr, "installer: run this without sudo")
+		os.Exit(1)
+	}
+	if err := a.chooseAction(*repairFlag, *uninstallFlag, *deleteDataFlag); err != nil {
 		fmt.Fprintln(os.Stderr, "installer:", err)
 		os.Exit(1)
+	}
+	// Up front, before the prompts: can this machine be
+	// provisioned at all? A machine that cannot be is told so
+	// plainly and the installer stops here. One that already has
+	// EveSynapse was, and may be here to uninstall it.
+	if !a.installed {
+		if err := checkProvisioning(context.Background(), &a); err != nil {
+			fmt.Fprintln(os.Stderr, "installer:", err)
+			os.Exit(1)
+		}
 	}
 	// A real install on Linux runs setup.sh, which needs root;
 	// say so before the prompts rather than after them. A dry

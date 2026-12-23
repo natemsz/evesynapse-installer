@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -32,6 +31,15 @@ type installStep struct {
 // and PostgreSQL itself, gets the binary, writes the settings
 // and starts the app, so the steps are the installer's own.
 func installStepsFor(a *answers) []installStep {
+	switch a.action {
+	case actUninstall:
+		return uninstallSteps(a)
+	case actRepair:
+		// The checks see to the database themselves.
+		install := *a
+		install.action, install.dbLocal = actInstall, false
+		return append([]installStep{{name: "Checking what needs repair"}}, installStepsFor(&install)...)
+	}
 	if !isLinux() {
 		steps := []installStep{{name: "Getting EveSynapse"}}
 		if a.dbLocal {
@@ -96,6 +104,23 @@ func runInstall(ctx context.Context, a *answers, cb installCallbacks) (string, e
 		}
 	}
 
+	switch {
+	case a.action == actUninstall:
+		err := runUninstall(a, step, log)
+		return out.String(), err
+	case a.action == actRepair:
+		if err := repairFirst(ctx, a, log); err != nil {
+			return out.String(), err
+		}
+		step(1)
+		all := step
+		steps, step = steps[1:], func(done int) { all(done + 1) }
+	case a.installed:
+		if _, err := restoreEnvName(a.envPath()); err != nil {
+			return out.String(), err
+		}
+	}
+
 	if !isLinux() {
 		err := runInstallLocal(ctx, a, steps, step, line, log)
 		return out.String(), err
@@ -126,7 +151,18 @@ func runInstallLinux(ctx context.Context, a *answers, steps []installStep, step 
 	if a.source == sourceBuild {
 		args = []string{"--build"}
 	}
-	if err := runSetupScript(ctx, script, args, env, steps, done, step, line); err != nil {
+	a.forgetGivenDatabase()
+	err = runSetupScript(ctx, script, args, env, steps, done, step, func(l string) {
+		if l == databaseCreatedLine {
+			a.madeDatabase = true
+		}
+		line(l)
+	})
+	// Also after a failure: the database can be there by then.
+	if recErr := a.writeRecord(); recErr != nil {
+		log("The install could not be remembered: " + recErr.Error())
+	}
+	if err != nil {
 		return err
 	}
 	// setup.sh's markers cover steps 0-4; the service step is
@@ -160,7 +196,9 @@ func runInstallLinux(ctx context.Context, a *answers, steps []installStep, step 
 			}
 		}
 		// A restart also applies a new build and new settings to a
-		// service that was already running.
+		// service that was already running. One that failed too
+		// often has to be forgiven first.
+		_, _ = runCmd("systemctl", "reset-failed", "evesynapse")
 		if out, err := runCmd("systemctl", "restart", "evesynapse"); err != nil {
 			log("Warning: EveSynapse did not start (" + strings.TrimSpace(out) + "). See: journalctl -u evesynapse")
 			a.startWarning = "EveSynapse did not start; see: journalctl -u evesynapse"
@@ -316,6 +354,18 @@ func runSetupScript(ctx context.Context, script string, args, env []string, step
 	return nil
 }
 
+// databaseCreatedLine is what setup.sh prints when it made the
+// database, and not when it found one.
+const databaseCreatedLine = "Created the database 'evesynapse'."
+
+// forgetGivenDatabase notes that a database the person gave in this
+// run is theirs, also when the installer made the one before it.
+func (a *answers) forgetGivenDatabase() {
+	if a.action == actInstall && !a.dbLocal && a.databaseURL != "" && a.databaseURL != "present" {
+		a.madeDatabase = false
+	}
+}
+
 // runInstallLocal installs on macOS and Windows: the binary
 // is fetched for this platform (download) or built here with
 // the Go the installer provides (build from source),
@@ -325,6 +375,11 @@ func runSetupScript(ctx context.Context, script string, args, env []string, step
 func runInstallLocal(ctx context.Context, a *answers, steps []installStep, step func(int), line, log func(string)) error {
 	done := 0
 	binPath := ""
+	if a.installed {
+		if err := stopLocalApp(a); err != nil {
+			return err
+		}
+	}
 	if a.source == sourceDownload {
 		dst := filepath.Join(a.installDir, exeName())
 		if err := copyFile(a.downloadedBinary, dst, 0o755); err != nil {
@@ -355,6 +410,7 @@ func runInstallLocal(ctx context.Context, a *answers, steps []installStep, step 
 
 	// The database: provision one on this machine, or use the
 	// connection string the operator gave.
+	a.forgetGivenDatabase()
 	if a.dbLocal {
 		url, err := ensurePostgres(ctx, a, log)
 		if err != nil {
@@ -363,6 +419,12 @@ func runInstallLocal(ctx context.Context, a *answers, steps []installStep, step 
 		a.databaseURL = url
 		done++
 		step(done)
+	} else if a.hasOwnDatabase() {
+		// The database is the one here, and an uninstall that kept
+		// it took the PostgreSQL it runs on.
+		if _, err := fetchPostgres(ctx, a.installDir, log); err != nil {
+			return fmt.Errorf("could not set up PostgreSQL: %v", err)
+		}
 	}
 	if err := writeLocalEnv(a, binPath); err != nil {
 		return fmt.Errorf("could not write the settings: %v", err)
@@ -370,6 +432,9 @@ func runInstallLocal(ctx context.Context, a *answers, steps []installStep, step 
 	done++
 	step(done)
 
+	if err := a.writeRecord(); err != nil {
+		log("The install folder could not be remembered: " + err.Error())
+	}
 	if err := startLocalApp(ctx, a, binPath, log); err != nil {
 		return fmt.Errorf("could not start EveSynapse: %v", err)
 	}
@@ -437,7 +502,9 @@ func writeLocalEnv(a *answers, binPath string) error {
 	return updateEnvFile(envPath, edits)
 }
 
-// copyFile copies src to dst with the given mode.
+// copyFile copies src to dst with the given mode. The copy gets its
+// name only when it is whole, and is a new file: macOS ends a program
+// whose file was written over.
 func copyFile(src, dst string, perm os.FileMode) error {
 	data, err := os.ReadFile(src)
 	if err != nil {
@@ -446,12 +513,38 @@ func copyFile(src, dst string, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(dst, data, perm)
+	return replaceFile(dst, data, perm)
+}
+
+// replaceFile writes a file under another name and gives it its own
+// when it is whole.
+func replaceFile(dst string, data []byte, perm os.FileMode) error {
+	tmp := dst + ".new"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := onceReleased(func() error { return os.Rename(tmp, dst) }); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// onceReleased runs change, which replaces or removes a file. Windows
+// holds on to the file of a program that ended for a moment, so there
+// it is tried for ten seconds.
+func onceReleased(change func() error) error {
+	err := change()
+	for i := 0; i < 20 && err != nil && goos == "windows"; i++ {
+		time.Sleep(500 * time.Millisecond)
+		err = change()
+	}
+	return err
 }
 
 // exeName is the binary's file name on this platform.
 func exeName() string {
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		return "evesynapse.exe"
 	}
 	return "evesynapse"
