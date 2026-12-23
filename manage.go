@@ -800,18 +800,10 @@ func dropDatabase(a *answers, note func(string)) error {
 	return fmt.Errorf("the database could not be deleted (%s)", said)
 }
 
-// removeAll deletes each path, and waits a little for Windows to let
-// go of the files of a program that just ended.
+// removeAll deletes each path.
 func removeAll(paths ...string) error {
 	for _, p := range paths {
-		var err error
-		for range 10 {
-			if err = os.RemoveAll(p); err == nil {
-				break
-			}
-			time.Sleep(time.Second)
-		}
-		if err != nil {
+		if err := onceReleased(func() error { return os.RemoveAll(p) }); err != nil {
 			return fmt.Errorf("could not remove %s: %v", p, err)
 		}
 	}

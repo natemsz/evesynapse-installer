@@ -498,11 +498,23 @@ func copyFile(src, dst string, perm os.FileMode) error {
 	if err := os.WriteFile(tmp, data, perm); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+	if err := onceReleased(func() error { return os.Rename(tmp, dst) }); err != nil {
 		os.Remove(tmp)
 		return err
 	}
 	return nil
+}
+
+// onceReleased runs change, which replaces or removes a file. Windows
+// holds on to the file of a program that ended for a moment, so there
+// it is tried for ten seconds.
+func onceReleased(change func() error) error {
+	err := change()
+	for i := 0; i < 20 && err != nil && runtime.GOOS == "windows"; i++ {
+		time.Sleep(500 * time.Millisecond)
+		err = change()
+	}
+	return err
 }
 
 // exeName is the binary's file name on this platform.
