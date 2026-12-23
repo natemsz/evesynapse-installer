@@ -396,6 +396,12 @@ func runInstallLocal(ctx context.Context, a *answers, steps []installStep, step 
 		a.databaseURL = url
 		done++
 		step(done)
+	} else if a.hasOwnDatabase() {
+		// The database is the one here, and an uninstall that kept
+		// it took the PostgreSQL it runs on.
+		if _, err := fetchPostgres(ctx, a.installDir, log); err != nil {
+			return fmt.Errorf("could not set up PostgreSQL: %v", err)
+		}
 	}
 	if err := writeLocalEnv(a, binPath); err != nil {
 		return fmt.Errorf("could not write the settings: %v", err)

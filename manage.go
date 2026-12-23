@@ -297,7 +297,7 @@ func (a *answers) prepareRepair() {
 		// It may be there, and closed to this account.
 		for _, p := range []string{a.envPath(), a.envPath() + ".txt"} {
 			if isFile(p) {
-				_ = resetPermissions(a, p)
+				_ = resetPermissions(p)
 			}
 		}
 		delete(a.edits, "ADDR") // a new install's, set when nothing was found
@@ -346,7 +346,11 @@ func repairFirst(ctx context.Context, a *answers, log func(string)) error {
 		if err := stopLocalApp(a); err != nil {
 			return err
 		}
-		if err := resetPermissions(a, a.localItems()...); err != nil {
+		items := a.localItems()
+		if wrong := findMisnamedEnv(filepath.Dir(a.envPath())); wrong != "" {
+			items = append(items, wrong)
+		}
+		if err := resetPermissions(items...); err != nil {
 			return err
 		}
 	}
@@ -445,7 +449,7 @@ func (a *answers) localItems() []string {
 }
 
 // resetPermissions gives the account back its own files.
-func resetPermissions(a *answers, paths ...string) error {
+func resetPermissions(paths ...string) error {
 	for _, p := range paths {
 		if runtime.GOOS == "windows" {
 			_, _ = runCmd("attrib", "-R", p)
@@ -461,16 +465,16 @@ func resetPermissions(a *answers, paths ...string) error {
 			me, _ := runCmd("id", "-un")
 			return fmt.Errorf("%s belongs to another account (%s). Run this in Terminal, then repair again: sudo chown -R %s %s", p, out, me, quoteSh(p))
 		}
-	}
-	if runtime.GOOS == "darwin" {
 		// PostgreSQL won't start when others can read its data, and
 		// the settings hold secrets.
-		for _, p := range []string{filepath.Join(postgresHome(a.installDir), "data"), a.envPath()} {
-			if _, err := os.Stat(p); err == nil {
-				if out, err := runCmd("chmod", "-R", "go-rwx", p); err != nil {
-					return fmt.Errorf("the permissions of %s could not be reset (%s)", p, out)
-				}
-			}
+		closed := p
+		if data := filepath.Join(p, "data"); isFile(filepath.Join(data, "PG_VERSION")) {
+			closed = data
+		} else if !hasSettings(p) {
+			continue
+		}
+		if out, err := runCmd("chmod", "-R", "go-rwx", closed); err != nil {
+			return fmt.Errorf("the permissions of %s could not be reset (%s)", closed, out)
 		}
 	}
 	return nil
