@@ -659,12 +659,10 @@ func startLocalApp(ctx context.Context, a *answers, binPath string, line func(st
 		a.startWarning = strings.TrimSpace(a.startWarning + " " + s)
 		line(s)
 	}
-	if goos == "windows" {
-		if err := addStartMenuEntry(script); err != nil {
-			warn("EveSynapse is not in the Start menu: " + err.Error() + ".")
-		} else {
-			a.inStartMenu = true
-		}
+	if err := addLauncher(a, script); err != nil {
+		warn("To start EveSynapse, open " + script + ". Its launcher could not be made: " + err.Error() + ".")
+	} else {
+		a.hasLauncher = true
 	}
 	started := false
 	if a.autostart {
@@ -885,34 +883,92 @@ func removeLoginItem() error {
 	return nil
 }
 
-// startMenuEntry is the shortcut in this account's Start menu.
-func startMenuEntry() (string, error) {
-	dir, err := os.UserConfigDir() // %AppData%
-	return filepath.Join(dir, "Microsoft", "Windows", "Start Menu", "Programs", "EveSynapse.lnk"), err
+// launcherPath is what a person opens EveSynapse with: a shortcut in the
+// account's Start menu on Windows, and an app in its Applications folder
+// on macOS, where Spotlight finds it.
+func launcherPath() (string, error) {
+	if goos == "windows" {
+		dir, err := os.UserConfigDir() // %AppData%
+		return filepath.Join(dir, "Microsoft", "Windows", "Start Menu", "Programs", "EveSynapse.lnk"), err
+	}
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, "Applications", "EveSynapse.app"), err
 }
 
-// addStartMenuEntry puts the start script in the Start menu.
-func addStartMenuEntry(script string) error {
-	entry, err := startMenuEntry()
+// addLauncher makes the launcher. It opens the site, and first runs the
+// start script when the site does not answer.
+func addLauncher(a *answers, script string) error {
+	path, err := launcherPath()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(entry), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return saveShortcut(entry, script, "open")
+	if goos == "windows" {
+		return saveShortcut(path, script, "open")
+	}
+	if err := removeLauncher(); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("another program is in %s", path)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "Contents", "MacOS"), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(path, "Contents", "Info.plist"), []byte(launcherPlist), 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(path, "Contents", "MacOS", "EveSynapse"), []byte(launcherScript(script, a.siteURL())), 0o755)
 }
 
-// removeStartMenuEntry takes the entry away, if there is one.
-func removeStartMenuEntry() error {
+// launcherID tells the installer's app from another one of that name.
+const launcherID = "app.evesynapse.launcher"
+
+// launcherPlist describes the macOS app. Without the list of processors,
+// macOS takes a script for an Intel program and asks to install Rosetta.
+const launcherPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>` + launcherID + `</string>
+	<key>CFBundleName</key><string>EveSynapse</string>
+	<key>CFBundleExecutable</key><string>EveSynapse</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array>
+	<key>LSUIElement</key><true/>
+</dict>
+</plist>
+`
+
+// launcherScript is the macOS app's program. The start script opens in
+// Terminal, and closing that window stops EveSynapse.
+func launcherScript(script, site string) string {
+	return `#!/bin/sh
+# Opens EveSynapse, and starts it first when it is not running.
+site=` + quoteSh(site) + `
+if ! curl -sfo /dev/null "$site/healthz"; then
+	open ` + quoteSh(script) + `
+	curl -sfo /dev/null --retry 60 --retry-delay 1 --retry-connrefused "$site/healthz" || exit 1
+fi
+open "$site/"
+`
+}
+
+// removeLauncher takes the launcher away, if this installer made one.
+func removeLauncher() error {
+	path, err := launcherPath()
+	if err != nil {
+		return err
+	}
 	if goos != "windows" {
-		return nil
+		plist, _ := os.ReadFile(filepath.Join(path, "Contents", "Info.plist"))
+		if !strings.Contains(string(plist), launcherID) {
+			return nil
+		}
 	}
-	entry, err := startMenuEntry()
-	if err != nil {
-		return err
-	}
-	return removeAll(entry)
+	return removeAll(path)
 }
 
 // startCommand is the Windows command line that runs script in a

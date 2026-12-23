@@ -23,6 +23,7 @@ func onStandInMac(t *testing.T) {
 	wasOS, wasCmd, wasPG, wasDir := goos, runCmd, runPG, recordDir
 	t.Cleanup(func() { goos, runCmd, runPG, recordDir = wasOS, wasCmd, wasPG, wasDir })
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	goos = "darwin"
 	recordDir = func() (string, error) { return record, nil }
 	runCmd = func(name string, args ...string) (string, error) {
@@ -41,6 +42,7 @@ func fakeInstall(t *testing.T) *answers {
 	a := &answers{installDir: t.TempDir(), given: map[string]bool{}, edits: map[string]string{}, installed: true}
 	for name, body := range map[string]string{
 		exeName():                   "program",
+		exeName() + oldProgramMark:  "program",
 		startScriptName():           "script",
 		".env":                      installerEnv,
 		"evesynapse.log":            "log",
@@ -383,6 +385,101 @@ func TestSetInstallDir(t *testing.T) {
 	}
 	if left := filesIn(t, free); len(left) != 0 {
 		t.Errorf("checking the folder left %q in it", left)
+	}
+}
+
+// TestMoveInstall: a move takes all of the install along and nothing
+// else, on the same disk and to another one, and is remembered.
+func TestMoveInstall(t *testing.T) {
+	a := fakeInstall(t)
+	allowChmod(t)
+	before := filesIn(t, a.installDir)
+	old, to := a.installDir, filepath.Join(t.TempDir(), "Programs", "EveSynapse")
+	if err := a.setMoveTo(to); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveInstall(a, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if left := filesIn(t, old); !slices.Equal(left, []string{"my notes.txt"}) {
+		t.Errorf("the old folder still has %q", left)
+	}
+	want := slices.DeleteFunc(before, func(f string) bool { return f == "my notes.txt" })
+	if got := filesIn(t, to); !slices.Equal(got, want) {
+		t.Errorf("the new folder has %q, want %q", got, want)
+	}
+	next := &answers{installDir: old}
+	next.findInstall()
+	if !next.installed || next.installDir != to || !next.madePostgres {
+		t.Errorf("the next run finds %t in %s, made its database %t", next.installed, next.installDir, next.madePostgres)
+	}
+}
+
+// TestMoveKeepsAllOrNothing: files that can't go along bring the others
+// back, and a copy that fails takes nothing away.
+func TestMoveKeepsAllOrNothing(t *testing.T) {
+	for name, move := range map[string]func([]string, string) error{"by name": moveByName, "by copy": moveByCopy} {
+		t.Run(name, func(t *testing.T) {
+			a := fakeInstall(t)
+			allowChmod(t)
+			before, to := filesIn(t, a.installDir), t.TempDir()
+			items := []string{a.envPath(), postgresHome(a.installDir)}
+			gone := filepath.Join(a.installDir, "gone")
+			if err := move(append(items, gone), to); err == nil {
+				t.Fatal("it moved a file that is not there")
+			}
+			if after := filesIn(t, a.installDir); !slices.Equal(after, before) {
+				t.Errorf("the old folder has %q, want %q", after, before)
+			}
+			if made := filesIn(t, to); len(made) != 0 {
+				t.Errorf("the new folder has %q", made)
+			}
+			if err := move(items, to); err != nil {
+				t.Fatal(err)
+			}
+			if got := filesIn(t, to); len(got) != 4 || isFile(a.envPath()) {
+				t.Errorf("it moved %q", got)
+			}
+		})
+	}
+}
+
+// allowChmod lets a test on the stand-in Mac set permissions, which the
+// stand-in has no need to do.
+func allowChmod(t *testing.T) {
+	refuse := runCmd
+	runCmd = func(name string, args ...string) (string, error) {
+		if name == "chmod" {
+			return "", nil
+		}
+		return refuse(name, args...)
+	}
+}
+
+// TestMoveIsOffered: the first question can move an install, asks where
+// to, and goes back without having changed anything.
+func TestMoveIsOffered(t *testing.T) {
+	a := fakeInstall(t)
+	was := a.installDir
+	var m tea.Model = newModel(a, true)
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 60})
+	m, _ = m.Update(startMsg{})
+	for range moveChoice {
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	}
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	got := m.(model)
+	if got.stage != stageMoveTo || got.input.Value() != newInstallDir() {
+		t.Fatalf("Move leads to stage %d, offering %q", got.stage, got.input.Value())
+	}
+	got.input.SetValue(was)
+	m, _ = got.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := m.(model); got.stage != stageMoveTo || a.moveTo != "" {
+		t.Errorf("moving it to where it is leads to stage %d", got.stage)
+	}
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if got := m.(model); got.stage != stageManage || a.moveTo != "" || a.action != actInstall {
+		t.Errorf("going back leads to stage %d, action %d, folder %q", got.stage, a.action, a.moveTo)
 	}
 }
 

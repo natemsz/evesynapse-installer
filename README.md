@@ -55,16 +55,20 @@ it fails partway and leaves you to finish it by hand.
   fetches Go and the EnterpriseDB PostgreSQL binaries, starts
   a local PostgreSQL under the install directory, writes
   `.env`, starts the app and sets it to start at login
-  (launchd).
+  (launchd). It installs into
+  `~/Library/Application Support/EveSynapse`. EveSynapse in the
+  Applications folder of your account starts it and opens it in the
+  browser; Spotlight finds it.
 - **Windows** (amd64, arm64): the same, with the app set to
   start at login (the account's startup apps). It installs into
   `%LOCALAPPDATA%\Programs\EveSynapse`, the folder for programs
   one account installs, and needs no admin rights. EveSynapse in
   the Start menu starts it and opens it in the browser.
 
-On macOS the install folder is the one the installer is run in. On
-both, the review screen can change the folder of a new install. An
-EveSynapse that is installed already stays where it is.
+On macOS and Windows the review screen can change the folder of a new
+install. Installer 1.1.0 and earlier installed into the folder they
+were run in, often Downloads. An update leaves EveSynapse where it is;
+see below to move it.
 
 Starting by itself is a question in the install, on by default.
 On macOS and Windows the installer writes a start script,
@@ -75,14 +79,14 @@ script; with the option off, run it yourself.
 ## Repairing and uninstalling
 
 Run the installer again. When it finds EveSynapse it asks whether
-to update, repair or uninstall it. On macOS and Windows it
+to update, repair, uninstall or move it. On macOS and Windows it
 remembers the install folder, so it can be run from anywhere.
 
 A repair (`--repair`) keeps your settings and data. It puts back:
 
 - the program, the start script, the service or login item, the
-  Start menu entry, and the PostgreSQL files the installer
-  downloaded
+  Start menu entry or the macOS app, and the PostgreSQL files the
+  installer downloaded
 - a settings file renamed to `.env.txt` or saved in the wrong
   encoding, and settings with a misspelled name. The file as it
   was is kept beside it, named `.env.before-repair-` and the time
@@ -90,6 +94,11 @@ A repair (`--repair`) keeps your settings and data. It puts back:
 - the app's sign-in to the database the installer made
 
 It lists what it changed, and the settings it can't fix itself.
+
+A move (`--move`, on macOS and Windows) takes the program, your
+settings and your database to the usual folder, or to
+`EVESYNAPSE_INSTALL_DIR`. Other files in the old folder stay there. It
+ends with a repair, which also updates the program.
 
 An uninstall (`--uninstall`) keeps your settings and database for
 a later install. `--uninstall --delete-data` deletes them too.

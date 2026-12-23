@@ -31,15 +31,26 @@ const (
 const serviceUnit = "/etc/systemd/system/evesynapse.service"
 
 // manageQuestion and manageOptions are what a run asks first when
-// EveSynapse is already here. The options are in action order.
+// EveSynapse is already here. The options are in action order, and
+// moving it, which is a repair in another folder, comes last.
 func (a *answers) manageQuestion() string { return "EveSynapse is installed in " + a.installDir + "." }
 
-func manageOptions() []string {
-	return []string{
+const moveChoice = int(actUninstall) + 1
+
+func (a *answers) manageOptions() []string {
+	options := []string{
 		"Update it, or change its settings",
 		"Repair it",
 		"Uninstall it",
 	}
+	switch {
+	case !a.canMove():
+	case inSharedFolder(a.installDir):
+		options = append(options, "Move it to a folder of its own (recommended)")
+	default:
+		options = append(options, "Move it to another folder")
+	}
+	return options
 }
 
 // uninstallOptions are the ways out of an uninstall. The first keeps
@@ -54,21 +65,31 @@ func uninstallOptions() []string {
 
 const deleteWarning = "This deletes your settings and database for good."
 
-// chooseAction applies --repair, --uninstall and --delete-data.
-func (a *answers) chooseAction(repair, uninstall, deleteData bool) error {
+// chooseAction applies --repair, --uninstall, --delete-data and --move.
+func (a *answers) chooseAction(repair, uninstall, deleteData, move bool) error {
 	switch {
-	case !repair && !uninstall && !deleteData:
+	case !repair && !uninstall && !deleteData && !move:
 		return nil
-	case repair && uninstall:
-		return errors.New("choose --repair or --uninstall, not both")
+	case repair && uninstall || move && (repair || uninstall):
+		return errors.New("choose one of --repair, --uninstall and --move")
 	case deleteData && !uninstall:
 		return errors.New("--delete-data goes with --uninstall")
 	case !a.installed:
 		return fmt.Errorf("EveSynapse was not found in %s. Run this in the folder it is in", a.installDir)
 	}
-	if repair {
+	switch {
+	case move:
+		dir := os.Getenv(installDirVar)
+		if dir == "" {
+			dir = newInstallDir()
+		}
+		if err := a.setMoveTo(dir); err != nil {
+			return err
+		}
 		a.prepareRepair()
-	} else {
+	case repair:
+		a.prepareRepair()
+	default:
 		a.action, a.deleteData = actUninstall, deleteData
 	}
 	a.given["action"] = true
@@ -77,6 +98,9 @@ func (a *answers) chooseAction(repair, uninstall, deleteData bool) error {
 
 // verb is the word for what this run does, for "The ... stopped at".
 func (a *answers) verb() string {
+	if a.moveTo != "" {
+		return "move"
+	}
 	switch a.action {
 	case actRepair:
 		return "repair"
@@ -88,6 +112,9 @@ func (a *answers) verb() string {
 
 // doing is the title while it runs.
 func (a *answers) doing() string {
+	if a.moveTo != "" {
+		return "Moving EveSynapse..."
+	}
 	switch a.action {
 	case actRepair:
 		return "Repairing EveSynapse..."
@@ -103,7 +130,9 @@ func (a *answers) doneTitle() string {
 	case a.action == actUninstall:
 		return "EveSynapse is uninstalled."
 	case a.action == actRepair && a.startWarning != "":
-		return "The repair is done, but EveSynapse does not answer yet."
+		return "The " + a.verb() + " is done, but EveSynapse does not answer yet."
+	case a.moveTo != "":
+		return "Moved. EveSynapse is at " + a.siteURL() + "."
 	case a.action == actRepair:
 		return "Repaired. EveSynapse is at " + a.siteURL() + "."
 	}
@@ -115,7 +144,9 @@ func (a *answers) doneTitle() string {
 func (a *answers) managedNotes() []string {
 	notes := slices.Clone(a.notes)
 	if a.action == actRepair {
-		if len(notes) == 0 {
+		if a.moveTo != "" {
+			notes = append([]string{"The program, your settings and your database are now in " + a.moveTo + "."}, notes...)
+		} else if len(notes) == 0 {
 			notes = append(notes, "Nothing was wrong with your settings or database.")
 		}
 		notes = append(notes, "The program was installed again, and file permissions were reset.")
@@ -216,30 +247,60 @@ func holdsParts(dir string) bool {
 		isFile(filepath.Join(postgresHome(dir), "data", "PG_VERSION"))
 }
 
+// installDirVar is the setting that names the folder of a new install,
+// or with --move the one to move to.
+const installDirVar = "EVESYNAPSE_INSTALL_DIR"
+
 // newInstallDir is where a new install on macOS or Windows goes. On
-// Windows that is the folder for programs one account installs. The app
-// keeps its settings and updates itself there, which Program Files
-// allows only with admin rights.
+// Windows that is the folder for programs one account installs, and on
+// macOS the one for what programs keep. The app writes its settings and
+// updates itself there, which Program Files and Applications allow only
+// with admin rights.
 func newInstallDir() string {
 	if goos == "windows" {
 		if dir, err := os.UserCacheDir(); err == nil { // %LocalAppData%
 			return filepath.Join(dir, "Programs", "EveSynapse")
 		}
+	} else if dir, err := os.UserConfigDir(); err == nil { // ~/Library/Application Support
+		return filepath.Join(dir, "EveSynapse")
 	}
 	cwd, _ := os.Getwd()
 	return cwd
 }
 
+// inSharedFolder reports whether dir is one the person keeps other
+// things in. Earlier installers installed wherever they were run.
+func inSharedFolder(dir string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	return dir == home || filepath.Dir(dir) == home && slices.Contains([]string{"Downloads", "Desktop", "Documents"}, filepath.Base(dir))
+}
+
 // setInstallDir puts a new install in a folder the person names.
 func (a *answers) setInstallDir(dir string) error {
-	dir = filepath.Clean(expandPath(strings.TrimSpace(dir)))
+	dir = cleanDir(dir)
 	switch {
 	case isLinux():
 		return fmt.Errorf("on Linux the folder is always %s", a.installDir)
 	case dir == a.installDir:
 		return nil
 	case a.installed:
-		return fmt.Errorf("EveSynapse is in %s already. Uninstall it before you install it in another folder", a.installDir)
+		return fmt.Errorf("EveSynapse is in %s already. Use --move to move it", a.installDir)
+	}
+	if err := freeFolder(dir); err != nil {
+		return err
+	}
+	a.installDir = dir
+	return nil
+}
+
+func cleanDir(dir string) string { return filepath.Clean(expandPath(strings.TrimSpace(dir))) }
+
+// freeFolder reports what keeps EveSynapse from going into dir.
+func freeFolder(dir string) error {
+	switch {
 	case !filepath.IsAbs(dir):
 		return errors.New("enter the full path of the folder")
 	case holdsInstall(dir):
@@ -247,11 +308,7 @@ func (a *answers) setInstallDir(dir string) error {
 	case isFile(filepath.Join(dir, ".env")):
 		return fmt.Errorf("another program keeps its settings in %s. Choose an empty folder", dir)
 	}
-	if err := canWriteIn(dir); err != nil {
-		return err
-	}
-	a.installDir = dir
-	return nil
+	return canWriteIn(dir)
 }
 
 // canWriteIn reports whether this account can put files in dir, or
@@ -644,13 +701,17 @@ func envBackups(env string) []string {
 	return out
 }
 
+// oldProgramMark is what the app adds to the name of the program it
+// replaces when it updates itself on Windows.
+const oldProgramMark = ".old"
+
 // localItems are the files and folders an install makes on macOS and
 // Windows. The folder they are in can be the person's Downloads, so
 // nothing else in it is ever touched.
 func (a *answers) localItems() []string {
 	env := a.envPath()
 	items := append([]string{
-		a.binaryPath(), env,
+		a.binaryPath(), a.binaryPath() + oldProgramMark, env,
 		filepath.Join(a.installDir, startScriptName()),
 		filepath.Join(a.installDir, "evesynapse.log"),
 		filepath.Join(filepath.Dir(a.binaryPath()), "evesynapse.pid"),
@@ -659,6 +720,142 @@ func (a *answers) localItems() []string {
 		items = append(items, postgresHome(a.installDir))
 	}
 	return items
+}
+
+// ---------------------------------------------------------------------------
+// Moving
+// ---------------------------------------------------------------------------
+
+const moveHelp = "The program, your settings and your database move there. Other files stay where they are."
+
+// canMove reports whether the install here can go to another folder.
+// On Linux it has one place, and a build from source is in its checkout.
+func (a *answers) canMove() bool { return !isLinux() && a.installed && a.builtFrom == "" }
+
+// setMoveTo chooses the folder to move the install to.
+func (a *answers) setMoveTo(dir string) error {
+	dir = cleanDir(dir)
+	switch {
+	case isLinux():
+		return fmt.Errorf("on Linux the folder is always %s", a.installDir)
+	case !a.canMove():
+		return errors.New("an EveSynapse built from source stays with its checkout")
+	case dir == a.installDir:
+		return fmt.Errorf("EveSynapse is in %s already", dir)
+	}
+	if err := freeFolder(dir); err != nil {
+		return err
+	}
+	for _, item := range a.localItems() {
+		if _, err := os.Lstat(filepath.Join(dir, filepath.Base(item))); err == nil {
+			return fmt.Errorf("there is a %s in %s already. Choose an empty folder", filepath.Base(item), dir)
+		}
+	}
+	a.moveTo = dir
+	return nil
+}
+
+// moveInstall moves what an install made to a.moveTo, and nothing else
+// that is in its folder. When it can't move all of it, it leaves all of
+// it where it was. The repair after it sets up starting again.
+func moveInstall(a *answers, log func(string)) error {
+	if err := stopLocalApp(a); err != nil {
+		return err
+	}
+	if a.madePostgres {
+		if err := stopLocalPostgres(a.installDir); err != nil {
+			return err
+		}
+	}
+	if _, err := restoreEnvName(a.envPath()); err != nil {
+		return err
+	}
+	var items []string
+	for _, item := range a.localItems() {
+		if _, err := os.Lstat(item); err == nil {
+			items = append(items, item)
+		}
+	}
+	if err := resetPermissions(items...); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(a.moveTo, 0o755); err != nil {
+		return err
+	}
+	move := moveByName
+	if !sameDisk(a.installDir, a.moveTo) {
+		log("Copying to another disk, which can take a few minutes...")
+		move = moveByCopy
+	}
+	if err := move(items, a.moveTo); err != nil {
+		_ = os.Remove(a.moveTo) // only when empty
+		return fmt.Errorf("EveSynapse could not be moved, and is still in %s: %v", a.installDir, err)
+	}
+	log("Moved EveSynapse from " + a.installDir + " to " + a.moveTo + ".")
+	old := a.installDir
+	a.installDir = a.moveTo
+	removeOwnFolder(old)
+	return a.writeRecord()
+}
+
+// sameDisk reports whether a file can go from one folder to the other
+// by its name alone.
+func sameDisk(from, to string) bool {
+	f, err := os.CreateTemp(from, ".evesynapse-*")
+	if err != nil {
+		return false
+	}
+	f.Close()
+	there := filepath.Join(to, filepath.Base(f.Name()))
+	if os.Rename(f.Name(), there) != nil {
+		os.Remove(f.Name())
+		return false
+	}
+	os.Remove(there)
+	return true
+}
+
+func moveByName(items []string, to string) error {
+	for i, item := range items {
+		if err := onceReleased(func() error { return os.Rename(item, filepath.Join(to, filepath.Base(item))) }); err != nil {
+			for _, moved := range items[:i] {
+				if back := os.Rename(filepath.Join(to, filepath.Base(moved)), moved); back != nil {
+					err = errors.Join(err, back)
+				}
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func moveByCopy(items []string, to string) error {
+	var made []string
+	for _, item := range items {
+		there := filepath.Join(to, filepath.Base(item))
+		made = append(made, there)
+		fi, err := os.Stat(item)
+		if err == nil && fi.IsDir() {
+			err = os.CopyFS(there, os.DirFS(item))
+		} else if err == nil {
+			err = copyFile(item, there, fi.Mode().Perm())
+		}
+		if err == nil {
+			err = resetPermissions(there)
+		}
+		if err != nil {
+			return errors.Join(err, removeAll(made...))
+		}
+	}
+	return removeAll(items...)
+}
+
+// removeOwnFolder removes a folder an install was in when it is empty.
+// One without EveSynapse in its name can be the person's Downloads.
+func removeOwnFolder(dir string) {
+	if strings.Contains(strings.ToLower(filepath.Base(dir)), "evesynapse") {
+		_ = os.Remove(dir)
+	}
 }
 
 // resetPermissions gives the account back its own files.
@@ -953,7 +1150,7 @@ func uninstallLocal(a *answers, next func(), note func(string)) error {
 	if err := removeLoginItem(); err != nil {
 		return err
 	}
-	if err := removeStartMenuEntry(); err != nil {
+	if err := removeLauncher(); err != nil {
 		return err
 	}
 	next()
@@ -996,6 +1193,7 @@ func uninstallLocal(a *answers, next func(), note func(string)) error {
 	}
 	items := []string{
 		a.binaryPath(),
+		a.binaryPath() + oldProgramMark,
 		filepath.Join(a.installDir, startScriptName()),
 		filepath.Join(a.installDir, "evesynapse.log"),
 		filepath.Join(filepath.Dir(a.binaryPath()), "evesynapse.pid"),
@@ -1055,7 +1253,8 @@ func finishUninstall(a *answers, note func(string)) error {
 			}
 		}
 	}
-	if os.Remove(a.installDir) != nil && a.deleteData && isLinux() {
+	removeOwnFolder(a.installDir)
+	if a.deleteData && isLinux() {
 		if _, err := os.Stat(a.installDir); err == nil {
 			note("Files the installer did not make are still in " + a.installDir + ".")
 		}
